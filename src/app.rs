@@ -9,8 +9,10 @@ use cosmic::widget;
 
 use crate::config::{APP_ID, Config};
 use crate::nut;
-use crate::state::{Severity, State};
+use crate::state::{Rows, Severity, State};
 
+const SERVER_ICON: &str = "network-server-symbolic";
+const UPS_ICON: &str = "uninterruptible-power-supply-symbolic";
 const POLL: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
@@ -32,6 +34,17 @@ pub enum Message {
 }
 
 impl Applet {
+    fn icon(&self, name: &'static str, severity: Severity) -> widget::icon::Icon {
+        let color = color(severity);
+        widget::icon::from_name(name)
+            .symbolic(true)
+            .size(self.core.applet.suggested_size(true).0)
+            .icon()
+            .class(cosmic::theme::Svg::custom(move |_| {
+                cosmic::iced::widget::svg::Style { color: Some(color) }
+            }))
+    }
+
     fn poll(&mut self) -> Task<cosmic::Action<Message>> {
         if self.reading {
             return Task::none();
@@ -43,6 +56,14 @@ impl Applet {
             Message::Read(config, result)
         })
     }
+}
+
+fn section(title: &'static str, rows: Rows) -> Element<'static, Message> {
+    let mut section = widget::settings::section().title(title);
+    for (name, value) in rows {
+        section = section.add(widget::settings::item(name, widget::text(value)));
+    }
+    section.into()
 }
 
 fn color(severity: Severity) -> Color {
@@ -136,21 +157,18 @@ impl cosmic::Application for Applet {
         Task::none()
     }
 
-    /// Panel: a dot with the state, then the mains voltage or the charge.
+    /// Panel: server icon, then UPS icon with the mains voltage or the charge.
+    /// The color of each icon shows the state of that device only.
     fn view(&self) -> Element<'_, Message> {
         let now = SystemTime::now();
-        let severity = self.state.severity(&self.config, now);
-        let dot = self
-            .core
-            .applet
-            .text("\u{25cf}")
-            .class(cosmic::theme::Text::Color(color(severity)));
-        let mut label = self.core.applet.text(self.state.label(now));
-        if severity != Severity::Good {
-            label = label.class(cosmic::theme::Text::Color(color(severity)));
+        let ups = self.state.ups_severity(&self.config, now);
+        let mut label = self.core.applet.text(self.state.ups_label(now));
+        if ups != Severity::Good {
+            label = label.class(cosmic::theme::Text::Color(color(ups)));
         }
-        let content = widget::row::with_capacity(2)
-            .push(dot)
+        let content = widget::row::with_capacity(3)
+            .push(self.icon(SERVER_ICON, self.state.server_severity(now)))
+            .push(self.icon(UPS_ICON, ups))
             .push(label)
             .spacing(6)
             .align_y(Alignment::Center);
@@ -162,11 +180,13 @@ impl cosmic::Application for Applet {
     }
 
     fn view_window(&self, _id: Id) -> Element<'_, Message> {
-        let mut list = widget::list_column();
-        for (name, value) in self.state.rows(SystemTime::now()) {
-            list = list.add(widget::settings::item(name, widget::text(value)));
-        }
-        self.core.applet.popup_container(list).into()
+        let now = SystemTime::now();
+        let content = widget::column::with_capacity(2)
+            .push(section("Server", self.state.server_rows(now)))
+            .push(section("UPS", self.state.ups_rows(now)))
+            .spacing(16)
+            .padding(12);
+        self.core.applet.popup_container(content).into()
     }
 
     fn on_close_requested(&self, id: Id) -> Option<Message> {

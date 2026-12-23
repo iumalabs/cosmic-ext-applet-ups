@@ -2,12 +2,16 @@
 
 COSMIC panel applet that shows the mains voltage, the UPS charge and whether the server answers. It reads a [NUT](https://networkupstools.org) server over the network, read-only.
 
-| Panel | Meaning |
-| --- | --- |
-| Green dot, `198 V` | Server answers, mains is fine |
-| Yellow dot, `175 V` | Voltage is close to the level where the UPS switches to battery, or the charge is close to the shutdown level, or the server has no UPS data |
-| Red dot, `BAT 48%` | UPS runs on battery |
-| Grey dot, `UPS ?` | No connection for 20 seconds. The server is off, or there is no route to it (VPN off, not at home) |
+The panel shows two icons. The color of each one is about that device only.
+
+| Icon | Color | Meaning |
+| --- | --- | --- |
+| Server | Green | The server answers |
+| Server | Grey | No connection for 20 seconds. The server is off, or there is no route to it (VPN off, not at home) |
+| UPS, `198 V` | Green | Mains is fine |
+| UPS, `175 V` | Yellow | Voltage is close to the level where the UPS switches to battery, or the charge is close to the level where the server shuts down |
+| UPS, `48%` | Red | The UPS runs on battery, the number is the charge |
+| UPS, `?` | Grey | No UPS data |
 
 A click opens the details.
 
