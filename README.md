@@ -45,6 +45,26 @@ One file per value in `~/.config/cosmic/io.github.iumalabs.CosmicExtAppletUps/v1
 | `refresh_seconds` | `5` | Time between two reads. The popup offers 2, 5, 10 and 30 |
 | `charge_margin` | `10` | Yellow this many percent above the shutdown level |
 
+## AI review
+
+An agent reviews a pull request once, when it is opened or leaves the draft state, and posts the problems it
+finds as a normal GitHub review. It does not block a merge. To review again, close and reopen the pull request.
+
+It skips drafts, pull requests from forks and bots, the release pull request, and changes that touch only `.md`
+and `.lock` files.
+
+Settings of the repository, under Secrets and variables > Actions:
+
+| Name | Kind | Meaning |
+| --- | --- | --- |
+| `CLAUDE_CODE_OAUTH_TOKEN` | secret | Claude subscription. Made with `claude setup-token`, valid for one year |
+| `REVIEW_AGENT` | variable | `claude` (default) or `codex` |
+| `REVIEW_MODEL` | variable | Model of the agent. Empty: the default in `.github/review/review.mjs` |
+
+Codex works on a computer where you are signed in to it, but not in CI yet. Its sign-in file changes while it
+is used, so the runners need a place that keeps it between jobs. OpenAI does not allow that file for public
+repositories: they need an API key.
+
 ## Limits
 
 - NUT does not report the uptime of the server. "In this state for" is what the applet has seen itself: "Running" counts from the moment the connection came back, "No connection" from the last answer. After the laptop slept, the running time starts again and is shown as a lower limit, for example "over 5 min". The time is kept in `~/.local/state/cosmic-applet-ups/timer`.

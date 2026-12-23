@@ -26,6 +26,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+      - name: Tests of the review script
+        run: node --test .github/review/review.test.mjs
       - name: Install the development packages
         run: |
           sudo apt-get update
