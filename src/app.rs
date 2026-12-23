@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use cosmic::iced::platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup};
 use cosmic::iced::{Alignment, Color, Limits, Subscription, time, window::Id};
 use cosmic::prelude::*;
 use cosmic::widget;
 
-use crate::config::{APP_ID, Config};
+use crate::config::{APP_ID, Config, REFRESH_CHOICES};
 use crate::nut;
 use crate::state::{Rows, Severity, State};
+use crate::store;
 
 const SERVER_ICON: &str = "network-server-symbolic";
 const UPS_ICON: &str = "uninterruptible-power-supply-symbolic";
-const POLL: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 pub struct Applet {
@@ -22,6 +22,7 @@ pub struct Applet {
     config: Config,
     state: State,
     reading: bool,
+    saved: Option<SystemTime>,
 }
 
 #[derive(Debug, Clone)]
@@ -31,9 +32,33 @@ pub enum Message {
     UpdateConfig(Config),
     TogglePopup,
     PopupClosed(Id),
+    SetRefresh(usize),
+    Surface(cosmic::surface::Action<Message>),
 }
 
 impl Applet {
+    fn new_state(config: &Config) -> State {
+        let saved = store::path().and_then(|p| store::load(&p, &config.host, SystemTime::now()));
+        State::restore(config.refresh(), saved)
+    }
+
+    /// Write the timer when the state changed, and once a minute.
+    fn save_timer(&mut self, changed: bool, now: SystemTime) {
+        let due = self.saved.is_none_or(|at| {
+            now.duration_since(at)
+                .is_ok_and(|age| age >= store::SAVE_EVERY)
+        });
+        if !changed && !due {
+            return;
+        }
+        self.saved = Some(now);
+        if let Some(path) = store::path()
+            && let Err(error) = store::save(&path, &self.config.host, &self.state)
+        {
+            eprintln!("cannot save the timer: {error}");
+        }
+    }
+
     fn icon(&self, name: &'static str, severity: Severity) -> widget::icon::Icon {
         let color = color(severity);
         widget::icon::from_name(name)
@@ -98,13 +123,14 @@ impl cosmic::Application for Applet {
             config: Config::load(),
             ..Self::default()
         };
+        applet.state = Self::new_state(&applet.config);
         let task = applet.poll();
         (applet, task)
     }
 
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
-            time::every(POLL).map(|_| Message::Poll),
+            time::every(self.config.refresh()).map(|_| Message::Poll),
             self.core()
                 .watch_config::<Config>(APP_ID)
                 .map(|update| Message::UpdateConfig(update.config)),
@@ -120,12 +146,19 @@ impl cosmic::Application for Applet {
                 if config != self.config {
                     return self.poll();
                 }
-                self.state.record(result, SystemTime::now());
+                let now = SystemTime::now();
+                let before = self.state.timer.since;
+                self.state.record(result, now);
+                self.save_timer(before != self.state.timer.since, now);
             }
             Message::UpdateConfig(config) => {
                 if config != self.config {
+                    let source = |c: &Config| (c.host.clone(), c.port, c.ups.clone());
+                    if source(&config) != source(&self.config) {
+                        self.state = Self::new_state(&config);
+                    }
+                    self.state.refresh = config.refresh();
                     self.config = config;
-                    self.state = State::default();
                     return self.poll();
                 }
             }
@@ -147,6 +180,18 @@ impl cosmic::Application for Applet {
                         .max_height(800.0);
                     return get_popup(settings);
                 }
+            }
+            Message::SetRefresh(index) => {
+                if let Some(seconds) = REFRESH_CHOICES.get(index) {
+                    if let Err(error) = self.config.save_refresh(*seconds) {
+                        eprintln!("cannot save the settings: {error}");
+                    }
+                    self.state.refresh = self.config.refresh();
+                    return self.poll();
+                }
+            }
+            Message::Surface(action) => {
+                return cosmic::task::message(cosmic::Action::Surface(action));
             }
             Message::PopupClosed(id) => {
                 if self.popup == Some(id) {
@@ -179,11 +224,27 @@ impl cosmic::Application for Applet {
         self.core.applet.autosize_window(button).into()
     }
 
-    fn view_window(&self, _id: Id) -> Element<'_, Message> {
+    fn view_window(&self, id: Id) -> Element<'_, Message> {
         let now = SystemTime::now();
-        let content = widget::column::with_capacity(2)
+        let selected = REFRESH_CHOICES
+            .iter()
+            .position(|s| *s == self.config.refresh_seconds);
+        let choices: Vec<String> = REFRESH_CHOICES.iter().map(|s| format!("{s} s")).collect();
+        let refresh = widget::dropdown::popup_dropdown(
+            choices,
+            selected,
+            Message::SetRefresh,
+            id,
+            Message::Surface,
+            |message| message,
+        );
+        let settings = widget::settings::section()
+            .title("Settings")
+            .add(widget::settings::item("Refresh every", refresh));
+        let content = widget::column::with_capacity(3)
             .push(section("Server", self.state.server_rows(now)))
             .push(section("UPS", self.state.ups_rows(now)))
+            .push(settings)
             .spacing(16)
             .padding(12);
         self.core.applet.popup_container(content).into()

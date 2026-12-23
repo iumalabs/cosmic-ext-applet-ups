@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime};
 use crate::config::Config;
 use crate::nut::{Error, Vars};
 
-/// Keep showing the last values this long after the first failed read.
-const GRACE: Duration = Duration::from_secs(20);
+/// Keep showing the last values at least this long after the last answer.
+const MIN_GRACE: Duration = Duration::from_secs(20);
 
 /// Name and value of each line in the popup.
 pub type Rows = Vec<(&'static str, String)>;
@@ -22,15 +22,41 @@ pub enum Severity {
     Unknown,
 }
 
+/// How long the server has been in its current state.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Timer {
+    /// `None` until the first result.
+    pub connected: Option<bool>,
+    pub since: Option<SystemTime>,
+    /// The change itself was seen. Otherwise the state may be older than `since`.
+    pub exact: bool,
+    pub last_read: Option<SystemTime>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct State {
     vars: Vars,
     /// Last answer of the NUT server, with or without UPS data.
-    last_answer: Option<SystemTime>,
+    pub last_answer: Option<SystemTime>,
     pub last_error: Option<Error>,
+    /// Time between two reads.
+    pub refresh: Duration,
+    pub timer: Timer,
+    /// Something was read since the start; before that, saved times prove nothing.
+    started: bool,
 }
 
 impl State {
+    pub fn restore(refresh: Duration, saved: Option<(Timer, Option<SystemTime>)>) -> Self {
+        let (timer, last_answer) = saved.unwrap_or_default();
+        Self {
+            refresh,
+            timer,
+            last_answer,
+            ..Self::default()
+        }
+    }
+
     pub fn record(&mut self, result: Result<Vars, Error>, now: SystemTime) {
         match result {
             Ok(vars) => {
@@ -46,12 +72,51 @@ impl State {
                 self.last_error = Some(error);
             }
         }
+        self.started = true;
+        self.update_timer(now);
+    }
+
+    fn update_timer(&mut self, now: SystemTime) {
+        let connected = self.connected(now);
+        // The laptop slept or the applet did not run: anything may have happened.
+        let gap = self
+            .timer
+            .last_read
+            .is_none_or(|at| age(at, now) > self.grace());
+        let changed = self.timer.connected != Some(connected);
+        if connected && (changed || gap) {
+            self.timer.since = Some(now);
+            self.timer.exact = !gap && self.timer.connected.is_some();
+        } else if !connected && changed {
+            self.timer.since = Some(self.last_answer.unwrap_or(now));
+            self.timer.exact = self.last_answer.is_some();
+        }
+        self.timer.connected = Some(connected);
+        self.timer.last_read = Some(now);
+    }
+
+    fn time_in_state(&self, now: SystemTime) -> Option<(&'static str, String)> {
+        let time = duration(age(self.timer.since?, now));
+        let text = if self.timer.exact {
+            time
+        } else {
+            format!("over {time}")
+        };
+        Some(("In this state for", text))
+    }
+
+    /// Two reads in a row have to fail, also with a long interval.
+    fn grace(&self) -> Duration {
+        MIN_GRACE.max(self.refresh * 2 + Duration::from_secs(5))
     }
 
     /// The machine that runs the NUT server answers.
     pub fn connected(&self, now: SystemTime) -> bool {
+        if !self.started {
+            return false;
+        }
         match (&self.last_error, self.last_answer) {
-            (Some(Error::Unreachable(_)), Some(at)) => age(at, now) < GRACE,
+            (Some(Error::Unreachable(_)), Some(at)) => age(at, now) < self.grace(),
             (_, at) => at.is_some(),
         }
     }
@@ -118,17 +183,19 @@ impl State {
     }
 
     pub fn server_rows(&self, now: SystemTime) -> Rows {
+        if !self.started {
+            return vec![("State", "Connecting".to_string())];
+        }
         if self.connected(now) {
             let mut rows = vec![("State", "Running".to_string())];
+            rows.extend(self.time_in_state(now));
             if let Some(charge) = self.number("battery.charge.low") {
                 rows.push(("Shuts down at UPS charge", format!("{charge:.0}%")));
             }
             return rows;
         }
         let mut rows = vec![("State", "No connection".to_string())];
-        if let Some(at) = self.last_answer {
-            rows.push(("Last answer", format!("{} ago", duration(age(at, now)))));
-        }
+        rows.extend(self.time_in_state(now));
         rows
     }
 
@@ -248,6 +315,7 @@ mod tests {
         state.record(Err(Error::Unreachable("x".into())), soon);
         assert_eq!(state.ups_label(soon), "220 V");
         let later = start + Duration::from_secs(3 * 3600 + 120);
+        state.record(Err(Error::Unreachable("x".into())), later);
         assert_eq!(state.ups_label(later), "?");
         assert_eq!(
             state.ups_severity(&Config::default(), later),
@@ -257,9 +325,23 @@ mod tests {
             state.server_rows(later),
             [
                 ("State", "No connection".to_string()),
-                ("Last answer", "3 h 2 min ago".to_string())
+                ("In this state for", "3 h 2 min".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn one_lost_answer_is_not_enough_with_a_long_interval() {
+        let start = SystemTime::now();
+        let mut state = State {
+            refresh: Duration::from_secs(30),
+            ..State::default()
+        };
+        state.record(Ok(vars("OL", "220", "100")), start);
+        let first = start + Duration::from_secs(34);
+        state.record(Err(Error::Unreachable("x".into())), first);
+        assert!(state.connected(first));
+        assert!(!state.connected(start + Duration::from_secs(66)));
     }
 
     #[test]
@@ -273,7 +355,10 @@ mod tests {
         state.record(Err(Error::Unreachable("x".into())), now);
         assert_eq!(
             state.server_rows(now),
-            [("State", "No connection".to_string())]
+            [
+                ("State", "No connection".to_string()),
+                ("In this state for", "over 0 s".to_string())
+            ]
         );
     }
 
@@ -283,7 +368,7 @@ mod tests {
         let mut state = State::default();
         state.record(Err(Error::NoData("DATA-STALE".into())), now);
         assert_eq!(state.server_severity(now), Severity::Good);
-        assert_eq!(state.server_rows(now), [("State", "Running".to_string())]);
+        assert_eq!(state.server_rows(now)[0], ("State", "Running".to_string()));
         assert_eq!(
             state.ups_severity(&Config::default(), now),
             Severity::Unknown
@@ -305,6 +390,57 @@ mod tests {
             state.ups_rows(now)[0],
             ("Power source", "Battery".to_string())
         );
+    }
+
+    /// Read every 5 seconds from `from` to `to`.
+    fn run(state: &mut State, start: SystemTime, from: u64, to: u64, up: bool) {
+        for second in (from..=to).step_by(5) {
+            let result = if up {
+                Ok(vars("OL", "220", "100"))
+            } else {
+                Err(Error::Unreachable("x".into()))
+            };
+            state.record(result, start + Duration::from_secs(second));
+        }
+    }
+
+    fn time(state: &State, start: SystemTime, second: u64) -> String {
+        state
+            .time_in_state(start + Duration::from_secs(second))
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn the_timer_follows_the_changes() {
+        let start = SystemTime::now();
+        let mut state = State::default();
+        run(&mut state, start, 0, 600, true);
+        assert_eq!(time(&state, start, 600), "over 10 min");
+        // One lost answer changes nothing.
+        run(&mut state, start, 605, 605, false);
+        run(&mut state, start, 610, 900, true);
+        assert_eq!(time(&state, start, 900), "over 15 min");
+        // Off: counted from the last answer.
+        run(&mut state, start, 905, 1200, false);
+        assert_eq!(time(&state, start, 1200), "5 min");
+        // On again: the change was seen.
+        run(&mut state, start, 1205, 1325, true);
+        assert_eq!(time(&state, start, 1325), "2 min");
+    }
+
+    #[test]
+    fn after_sleep_the_running_time_starts_again() {
+        let start = SystemTime::now();
+        let mut state = State::default();
+        run(&mut state, start, 0, 60, false);
+        run(&mut state, start, 65, 600, true);
+        run(&mut state, start, 9000, 9120, true);
+        assert_eq!(time(&state, start, 9120), "over 2 min");
+        // Off since before the laptop slept: still counted from the last answer.
+        run(&mut state, start, 9125, 9200, false);
+        run(&mut state, start, 16320, 16320, false);
+        assert_eq!(time(&state, start, 16320), "2 h 0 min");
     }
 
     #[test]

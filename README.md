@@ -7,7 +7,7 @@ The panel shows two icons. The color of each one is about that device only.
 | Icon | Color | Meaning |
 | --- | --- | --- |
 | Server | Green | The server answers |
-| Server | Grey | No connection for 20 seconds. The server is off, or there is no route to it (VPN off, not at home) |
+| Server | Grey | No connection for 20 seconds, or for two reads with a long refresh interval. The server is off, or there is no route to it (VPN off, not at home) |
 | UPS, `198 V` | Green | Mains is fine |
 | UPS, `175 V` | Yellow | Voltage is close to the level where the UPS switches to battery, or the charge is close to the level where the server shuts down |
 | UPS, `48%` | Red | The UPS runs on battery, the number is the charge |
@@ -42,9 +42,12 @@ One file per value in `~/.config/cosmic/io.github.iumalabs.CosmicExtAppletUps/v1
 | `port` | `3493` | |
 | `ups` | `"ups"` | Name of the UPS, in quotes |
 | `voltage_margin` | `10` | Yellow this many volts above the switch to battery |
+| `refresh_seconds` | `5` | Time between two reads. The popup offers 2, 5, 10 and 30 |
 | `charge_margin` | `10` | Yellow this many percent above the shutdown level |
 
 ## Limits
 
+- NUT does not report the uptime of the server. "In this state for" is what the applet has seen itself: "Running" counts from the moment the connection came back, "No connection" from the last answer. After the laptop slept, the running time starts again and is shown as a lower limit, for example "over 5 min". The time is kept in `~/.local/state/cosmic-applet-ups/timer`.
+- The values are only as new as the NUT driver reads them: `pollinterval` for the status, `pollfreq` for the numbers.
 - While the server that runs NUT is off, there is no UPS data.
 - "No connection" does not prove that the server is off.

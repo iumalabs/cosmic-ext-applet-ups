@@ -4,6 +4,7 @@ mod app;
 mod config;
 mod nut;
 mod state;
+mod store;
 
 use config::Config;
 

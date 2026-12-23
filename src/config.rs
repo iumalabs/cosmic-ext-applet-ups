@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
+use std::time::Duration;
+
 use cosmic::cosmic_config::{self, CosmicConfigEntry, cosmic_config_derive::CosmicConfigEntry};
 
 pub const APP_ID: &str = "io.github.iumalabs.CosmicExtAppletUps";
+
+/// Choices for the time between two reads, in seconds.
+pub const REFRESH_CHOICES: [u16; 4] = [2, 5, 10, 30];
 
 /// Stored in `~/.config/cosmic/io.github.iumalabs.CosmicExtAppletUps/v1/`, one file per field.
 #[derive(Debug, Clone, CosmicConfigEntry, Eq, PartialEq)]
@@ -18,6 +23,8 @@ pub struct Config {
     pub voltage_margin: u16,
     /// Warn when the charge is this close (percent) to the shutdown level.
     pub charge_margin: u8,
+    /// Seconds between two reads.
+    pub refresh_seconds: u16,
 }
 
 impl Default for Config {
@@ -28,14 +35,57 @@ impl Default for Config {
             ups: "ups".into(),
             voltage_margin: 10,
             charge_margin: 10,
+            refresh_seconds: 5,
         }
     }
 }
 
 impl Config {
+    /// The file can be edited by hand: never read more than once a second.
+    pub fn refresh(&self) -> Duration {
+        Duration::from_secs(u64::from(self.refresh_seconds.max(1)))
+    }
+
+    pub fn save_refresh(&mut self, seconds: u16) -> Result<(), cosmic_config::Error> {
+        let context = cosmic_config::Config::new(APP_ID, Self::VERSION)?;
+        self.set_refresh_seconds(&context, seconds).map(|_| ())
+    }
+
     pub fn load() -> Self {
         cosmic_config::Config::new(APP_ID, Self::VERSION)
             .map(|context| Self::get_entry(&context).unwrap_or_else(|(_, config)| config))
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_refresh_interval_is_stored_and_loaded() {
+        let dir = std::env::temp_dir().join(format!("cosmic-applet-ups-{}", std::process::id()));
+        let context =
+            cosmic_config::Config::with_custom_path(APP_ID, Config::VERSION, dir.clone()).unwrap();
+        let mut config = Config::default();
+        config.set_refresh_seconds(&context, 30).unwrap();
+        let loaded = Config::get_entry(&context).unwrap_or_else(|(_, config)| config);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(loaded.refresh(), Duration::from_secs(30));
+        assert_eq!(loaded.host, Config::default().host);
+    }
+
+    #[test]
+    fn zero_in_the_file_does_not_mean_nonstop_reading() {
+        let config = Config {
+            refresh_seconds: 0,
+            ..Config::default()
+        };
+        assert_eq!(config.refresh(), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn the_default_is_one_of_the_choices() {
+        assert!(REFRESH_CHOICES.contains(&Config::default().refresh_seconds));
     }
 }
