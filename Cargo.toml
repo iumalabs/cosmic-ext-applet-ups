@@ -1,6 +1,6 @@
 [package]
 name = "cosmic-applet-ups"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 description = "COSMIC panel applet: mains voltage, UPS charge and server state from NUT"
