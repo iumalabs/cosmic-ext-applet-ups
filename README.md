@@ -28,6 +28,10 @@ Then add "UPS and server" in Settings, Desktop, Panel, Configure panel applets.
 
 `cosmic-applet-ups --print` reads the UPS once and prints the values.
 
+## Releases
+
+Commits on `main` follow [Conventional Commits](https://www.conventionalcommits.org): `fix:` raises the patch version, `feat:` the minor version. release-please collects them in a release PR. Merging it creates the tag and the GitHub release. Then run `just build` and `just install`.
+
 ## Settings
 
 One file per value in `~/.config/cosmic/io.github.iumalabs.CosmicExtAppletUps/v1/`. Changes apply at once.

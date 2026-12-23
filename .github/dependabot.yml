@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "ci"
+  # Dependabot does not update libcosmic, because Cargo.toml pins it to a commit.
+  # Update it by hand, together with the COSMIC version on the desktop.
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "fix"
+    groups:
+      crates:
+        update-types: ["minor", "patch"]
