@@ -32,7 +32,7 @@ jobs:
       github.event.pull_request.user.type != 'Bot' &&
       !startsWith(github.head_ref, 'release-please--') &&
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, general]
+    runs-on: ${{ vars.RUNNER_MODE == 'hosted' && 'ubuntu-latest' || fromJSON('["self-hosted", "general"]') }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
