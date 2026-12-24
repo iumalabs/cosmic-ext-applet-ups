@@ -23,6 +23,8 @@ pub struct Config {
     pub voltage_margin: u16,
     /// Warn when the charge is this close (percent) to the shutdown level.
     pub charge_margin: u8,
+    /// Address of the Worker "server-watch" with `/report` at the end. Empty: not used.
+    pub watch_url: String,
     /// Seconds between two reads.
     pub refresh_seconds: u16,
 }
@@ -35,6 +37,7 @@ impl Default for Config {
             ups: "ups".into(),
             voltage_margin: 10,
             charge_margin: 10,
+            watch_url: String::new(),
             refresh_seconds: 5,
         }
     }

@@ -11,6 +11,7 @@ use crate::config::{APP_ID, Config, REFRESH_CHOICES};
 use crate::nut;
 use crate::state::{Rows, Severity, State, help};
 use crate::store;
+use crate::watch;
 
 const SERVER_ICON: &str = "network-server-symbolic";
 const UPS_ICON: &str = "uninterruptible-power-supply-symbolic";
@@ -22,6 +23,7 @@ pub struct Applet {
     config: Config,
     state: State,
     reading: bool,
+    reading_watch: bool,
     saved: Option<SystemTime>,
 }
 
@@ -29,6 +31,8 @@ pub struct Applet {
 pub enum Message {
     Poll,
     Read(Config, Result<nut::Vars, nut::Error>),
+    PollWatch,
+    ReadWatch(String, Result<watch::Summary, String>),
     UpdateConfig(Config),
     TogglePopup,
     PopupClosed(Id),
@@ -80,6 +84,21 @@ impl Applet {
         cosmic::task::future(async move {
             let result = nut::read(&config.host, config.port, &config.ups).await;
             Message::Read(config, result)
+        })
+    }
+
+    fn poll_watch(&mut self) -> Task<cosmic::Action<Message>> {
+        if self.reading_watch || self.config.watch_url.is_empty() {
+            return Task::none();
+        }
+        self.reading_watch = true;
+        let url = self.config.watch_url.clone();
+        cosmic::task::future(async move {
+            let address = url.clone();
+            let result = tokio::task::spawn_blocking(move || watch::read(&address))
+                .await
+                .unwrap_or_else(|_| Err("no answer".into()));
+            Message::ReadWatch(url, result)
         })
     }
 }
@@ -140,13 +159,14 @@ impl cosmic::Application for Applet {
             ..Self::default()
         };
         applet.state = Self::new_state(&applet.config);
-        let task = applet.poll();
+        let task = Task::batch([applet.poll(), applet.poll_watch()]);
         (applet, task)
     }
 
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             time::every(self.config.refresh()).map(|_| Message::Poll),
+            time::every(watch::REFRESH).map(|_| Message::PollWatch),
             self.core()
                 .watch_config::<Config>(APP_ID)
                 .map(|update| Message::UpdateConfig(update.config)),
@@ -167,6 +187,15 @@ impl cosmic::Application for Applet {
                 self.state.record(result, now);
                 self.save_timer(self.state.timer.changed(&before), now);
             }
+            Message::PollWatch => return self.poll_watch(),
+            Message::ReadWatch(url, result) => {
+                self.reading_watch = false;
+                // Drop an answer that belongs to the previous settings.
+                if url != self.config.watch_url {
+                    return self.poll_watch();
+                }
+                self.state.record_watch(result, SystemTime::now());
+            }
             Message::UpdateConfig(config) => {
                 if config != self.config {
                     let source = |c: &Config| (c.host.clone(), c.port, c.ups.clone());
@@ -174,8 +203,11 @@ impl cosmic::Application for Applet {
                         self.state = Self::new_state(&config);
                     }
                     self.state.set_refresh(config.refresh());
+                    if config.watch_url != self.config.watch_url {
+                        self.state.forget_watch();
+                    }
                     self.config = config;
-                    return self.poll();
+                    return Task::batch([self.poll(), self.poll_watch()]);
                 }
             }
             Message::TogglePopup => {
@@ -221,13 +253,14 @@ impl cosmic::Application for Applet {
     /// Panel: server icon, then UPS icon with the mains voltage or the charge.
     /// The color of each icon shows the state of that device only.
     fn view(&self) -> Element<'_, Message> {
-        let ups = self.state.ups_severity(&self.config);
-        let mut label = self.core.applet.text(self.state.ups_label());
+        let now = SystemTime::now();
+        let ups = self.state.ups_severity(&self.config, now);
+        let mut label = self.core.applet.text(self.state.ups_label(now));
         if ups != Severity::Good {
             label = label.class(cosmic::theme::Text::Color(color(ups)));
         }
         let content = widget::row::with_capacity(3)
-            .push(self.icon(SERVER_ICON, self.state.server_severity()))
+            .push(self.icon(SERVER_ICON, self.state.server_severity(now)))
             .push(self.icon(UPS_ICON, ups))
             .push(label)
             .spacing(6)
@@ -258,7 +291,7 @@ impl cosmic::Application for Applet {
             .add(row("Refresh every", refresh));
         let content = widget::column::with_capacity(3)
             .push(section("Server", self.state.server_rows(now)))
-            .push(section("UPS", self.state.ups_rows()))
+            .push(section("UPS", self.state.ups_rows(now)))
             .push(settings)
             .spacing(16)
             .padding(12);

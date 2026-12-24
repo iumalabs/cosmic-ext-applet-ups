@@ -6,9 +6,17 @@ use std::time::{Duration, SystemTime};
 
 use crate::config::Config;
 use crate::nut::{Error, Vars};
+use crate::watch::{Condition, Guests, Report, Summary};
 
 /// Keep showing the last values at least this long after the last answer.
 const MIN_GRACE: Duration = Duration::from_secs(20);
+
+/// The server reports every minute. An older report does not prove that it still runs.
+const REPORT_FRESH: Duration = Duration::from_secs(150);
+/// After this time without an answer from server-watch nothing is known any more.
+const WATCH_FRESH: Duration = Duration::from_secs(180);
+
+const LIMITS: [&str; 2] = ["battery.charge.low", "input.transfer.low"];
 
 /// Name and value of each line in the popup.
 pub type Rows = Vec<(&'static str, String)>;
@@ -45,6 +53,8 @@ impl Timer {
 #[derive(Debug, Clone, Default)]
 pub struct State {
     vars: Vars,
+    /// Warning levels of the last answer with UPS data. The report does not contain them.
+    limits: Vars,
     /// Last answer of the NUT server, with or without UPS data.
     pub last_answer: Option<SystemTime>,
     pub last_error: Option<Error>,
@@ -57,6 +67,38 @@ pub struct State {
     pub timer: Timer,
     /// Something was read since the start; before that, saved times prove nothing.
     started: bool,
+    watch: Option<Watch>,
+    watch_error: Option<String>,
+}
+
+/// The last answer of server-watch.
+#[derive(Debug, Clone)]
+struct Watch {
+    summary: Summary,
+    vars: Vars,
+    read: SystemTime,
+}
+
+/// The report with the names of NUT.
+fn vars_of(report: &Report) -> Vars {
+    let mut vars = Vars::from([("ups.status".to_string(), report.status.clone())]);
+    for (name, value) in [
+        ("battery.charge", report.charge),
+        ("battery.runtime", report.runtime),
+        ("input.voltage", report.voltage),
+    ] {
+        if let Some(value) = value {
+            vars.insert(name.into(), value.to_string());
+        }
+    }
+    vars.retain(|_, value| !value.is_empty());
+    vars
+}
+
+impl Watch {
+    fn report_age(&self, now: SystemTime) -> Duration {
+        Duration::from_secs(self.summary.age).saturating_add(age(self.read, now))
+    }
 }
 
 impl State {
@@ -79,6 +121,11 @@ impl State {
     pub fn record(&mut self, result: Result<Vars, Error>, now: SystemTime) {
         match result {
             Ok(vars) => {
+                self.limits = vars
+                    .iter()
+                    .filter(|(name, _)| LIMITS.contains(&name.as_str()))
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect();
                 self.vars = vars;
                 self.answered(now);
                 self.last_error = None;
@@ -96,6 +143,58 @@ impl State {
         self.started = true;
         self.update_timer(now);
         self.longest_refresh = self.refresh;
+    }
+
+    pub fn record_watch(&mut self, result: Result<Summary, String>, now: SystemTime) {
+        match result {
+            Ok(summary) => {
+                let mut vars = vars_of(&summary.report);
+                if !vars.is_empty() {
+                    vars.extend(self.limits.clone());
+                }
+                self.watch = Some(Watch {
+                    vars,
+                    summary,
+                    read: now,
+                });
+                self.watch_error = None;
+            }
+            // One lost answer: the last one still counts until it is too old.
+            Err(error) => self.watch_error = Some(error),
+        }
+    }
+
+    pub fn forget_watch(&mut self) {
+        self.watch = None;
+        self.watch_error = None;
+    }
+
+    /// What server-watch says, if that is recent.
+    fn watched(&self, now: SystemTime) -> Option<&Watch> {
+        self.watch
+            .as_ref()
+            .filter(|watch| age(watch.read, now) < WATCH_FRESH)
+    }
+
+    /// The server reported a moment ago, so it runs, even if NUT cannot be reached.
+    fn reporting(&self, now: SystemTime) -> Option<&Watch> {
+        self.watched(now).filter(|watch| {
+            watch.summary.state == Condition::Running && watch.report_age(now) < REPORT_FRESH
+        })
+    }
+
+    fn guests(&self, now: SystemTime) -> Option<Guests> {
+        self.reporting(now)?.summary.report.guests
+    }
+
+    /// UPS values: from NUT, otherwise from the report. Empty if there are none.
+    fn values(&self, now: SystemTime) -> Option<&Vars> {
+        let vars = if self.connected() {
+            &self.vars
+        } else {
+            &self.reporting(now)?.vars
+        };
+        (!vars.is_empty()).then_some(vars)
     }
 
     fn answered(&mut self, now: SystemTime) {
@@ -154,42 +253,30 @@ impl State {
         self.started && self.timer.connected == Some(true)
     }
 
-    fn number(&self, name: &str) -> Option<f64> {
-        self.vars
-            .get(name)?
-            .parse()
-            .ok()
-            .filter(|v: &f64| v.is_finite())
-    }
-
-    fn has_status(&self, flag: &str) -> bool {
-        self.vars
-            .get("ups.status")
-            .is_some_and(|s| s.split_whitespace().any(|f| f == flag))
-    }
-
-    pub fn server_severity(&self) -> Severity {
-        if self.connected() {
+    pub fn server_severity(&self, now: SystemTime) -> Severity {
+        if self.guests(now).is_some_and(|guests| guests.waiting) {
+            Severity::Warning
+        } else if self.connected() || self.reporting(now).is_some() {
             Severity::Good
         } else {
             Severity::Unknown
         }
     }
 
-    pub fn ups_severity(&self, config: &Config) -> Severity {
-        if !self.connected() || self.vars.is_empty() {
+    pub fn ups_severity(&self, config: &Config, now: SystemTime) -> Severity {
+        let Some(vars) = self.values(now) else {
             return Severity::Unknown;
-        }
-        let near = |value: Option<f64>, limit: Option<f64>, margin: f64| matches!((value, limit), (Some(v), Some(l)) if v <= l + margin);
-        if self.has_status("OB") || self.has_status("LB") {
+        };
+        let near = |value: &str, limit: &str, margin: f64| matches!((number(vars, value), number(vars, limit)), (Some(v), Some(l)) if v <= l + margin);
+        if has_status(vars, "OB") || has_status(vars, "LB") {
             Severity::Critical
         } else if near(
-            self.number("input.voltage"),
-            self.number("input.transfer.low"),
+            "input.voltage",
+            "input.transfer.low",
             f64::from(config.voltage_margin),
         ) || near(
-            self.number("battery.charge"),
-            self.number("battery.charge.low"),
+            "battery.charge",
+            "battery.charge.low",
             f64::from(config.charge_margin),
         ) {
             Severity::Warning
@@ -199,17 +286,17 @@ impl State {
     }
 
     /// Short text next to the UPS icon in the panel.
-    pub fn ups_label(&self) -> String {
-        if !self.connected() {
+    pub fn ups_label(&self, now: SystemTime) -> String {
+        let Some(vars) = self.values(now) else {
             return "?".into();
-        }
-        if self.has_status("OB") {
-            return match self.number("battery.charge") {
+        };
+        if has_status(vars, "OB") {
+            return match number(vars, "battery.charge") {
                 Some(charge) => format!("{charge:.0}%"),
                 None => "battery".into(),
             };
         }
-        match self.number("input.voltage") {
+        match number(vars, "input.voltage") {
             Some(voltage) => format!("{voltage:.0} V"),
             None => "?".into(),
         }
@@ -219,91 +306,167 @@ impl State {
         if !self.started {
             return vec![("State", "Connecting".to_string())];
         }
+        let reporting = self.reporting(now);
+        let mut rows = Rows::new();
         if self.connected() {
-            let mut rows = vec![("State", "Running".to_string())];
+            rows.push(("State", "Running".to_string()));
             rows.extend(self.time_in_state(now));
-            if let Some(source) = self.power_source() {
+        } else if reporting.is_some() {
+            rows.push(("State", "Running".to_string()));
+            // The time counts the connection, not the server.
+            if let Some((_, time)) = self.time_in_state(now) {
+                rows.push(("No direct connection for", time));
+            }
+        } else {
+            return self.rows_without_server(now);
+        }
+        if let Some(guests) = self.guests(now) {
+            // From the same report as the guests, even if NUT answers.
+            let source = reporting.and_then(|watch| power_source(&watch.vars));
+            rows.push((
+                "VMs and containers",
+                match guests {
+                    Guests { waiting: true, .. } => match source {
+                        Some("UPS battery") => "Waiting for mains power".into(),
+                        Some(_) => "Waiting for UPS charge".into(),
+                        None => "Waiting".into(),
+                    },
+                    Guests { running, .. } => format!("{running} running"),
+                },
+            ));
+        }
+        if let Some(vars) = self.values(now) {
+            if let Some(source) = power_source(vars) {
                 rows.push(("Powered by", source.to_string()));
             }
-            if let Some(charge) = self.number("battery.charge.low") {
+            if let Some(charge) = number(vars, "battery.charge.low") {
                 rows.push(("Shuts down at UPS charge", format!("{charge:.0}%")));
             }
-            return rows;
         }
-        let mut rows = vec![("State", "No connection".to_string())];
-        rows.extend(self.time_in_state(now));
         rows
     }
 
-    pub fn ups_rows(&self) -> Rows {
-        if !self.connected() || self.vars.is_empty() {
-            return vec![("UPS data", "None".to_string())];
+    /// Neither NUT nor a fresh report.
+    fn rows_without_server(&self, now: SystemTime) -> Rows {
+        let watched = self.watched(now);
+        let state = match watched.map(|watch| watch.summary.state) {
+            Some(Condition::Stopped) => "Shut down",
+            Some(Condition::Silent) => "Not reporting",
+            Some(Condition::Running) | None => "No connection",
+        };
+        let mut rows = vec![("State", state.to_string())];
+        match watched {
+            Some(watch) => rows.push((
+                "Last report",
+                format!("{} ago", duration(watch.report_age(now))),
+            )),
+            None => rows.extend(self.time_in_state(now)),
         }
+        if let Some(error) = &self.watch_error {
+            rows.push(("server-watch", error.clone()));
+        }
+        rows
+    }
+
+    pub fn ups_rows(&self, now: SystemTime) -> Rows {
+        let Some(vars) = self.values(now) else {
+            return vec![("UPS data", "None".to_string())];
+        };
         let mut rows = Rows::new();
         let mut add = |name, var, unit| {
-            if let Some(value) = self.number(var) {
+            if let Some(value) = number(vars, var) {
                 rows.push((name, format!("{value:.0}{unit}")));
             }
         };
         add("Mains voltage", "input.voltage", " V");
         add("Switches to battery below", "input.transfer.low", " V");
         add("Output voltage", "output.voltage", " V");
-        if let Some(correction) = self.correction() {
+        if let Some(correction) = correction(vars) {
             rows.push(("Voltage correction", correction));
         }
         let mut add = |name, var, unit| {
-            if let Some(value) = self.number(var) {
+            if let Some(value) = number(vars, var) {
                 rows.push((name, format!("{value:.0}{unit}")));
             }
         };
         add("Charge", "battery.charge", "%");
         add("Load", "ups.load", "%");
-        if let Some(seconds) = self.number("battery.runtime").filter(|s| *s >= 0.0) {
+        if let Some(seconds) = number(vars, "battery.runtime").filter(|s| *s >= 0.0) {
             rows.push((
                 "Runtime on battery",
                 duration(Duration::from_secs(seconds as u64)),
             ));
         }
+        if !self.connected()
+            && let Some(watch) = self.reporting(now)
+        {
+            let age = duration(watch.report_age(now));
+            rows.push(("Values from", format!("server-watch, {age} ago")));
+        }
         rows
     }
+}
 
-    /// `None` if the UPS does not say it.
-    fn power_source(&self) -> Option<&'static str> {
-        if self.has_status("OB") {
-            Some("UPS battery")
-        } else if self.has_status("OL") {
-            Some("Mains")
-        } else {
-            None
-        }
-    }
+fn number(vars: &Vars, name: &str) -> Option<f64> {
+    let value: f64 = vars.get(name)?.parse().ok()?;
+    value.is_finite().then_some(value)
+}
 
-    /// What the UPS does with the mains voltage before it reaches the server.
-    /// `None` if the UPS does not say it.
-    fn correction(&self) -> Option<String> {
-        let action = match self.power_source()? {
-            "Mains" if self.has_status("BOOST") => "Raising",
-            "Mains" if self.has_status("TRIM") => "Lowering",
-            "Mains" => return Some("None".into()),
-            _ => return Some("None, on battery".into()),
-        };
-        Some(
-            match (self.number("input.voltage"), self.number("output.voltage")) {
-                (Some(input), Some(output)) => format!("{action} {input:.0} V to {output:.0} V"),
-                _ => action.into(),
-            },
-        )
+fn has_status(vars: &Vars, flag: &str) -> bool {
+    vars.get("ups.status")
+        .is_some_and(|s| s.split_whitespace().any(|f| f == flag))
+}
+
+/// `None` if the UPS does not say it.
+fn power_source(vars: &Vars) -> Option<&'static str> {
+    if has_status(vars, "OB") {
+        Some("UPS battery")
+    } else if has_status(vars, "OL") {
+        Some("Mains")
+    } else {
+        None
     }
+}
+
+/// What the UPS does with the mains voltage before it reaches the server.
+/// `None` if the UPS does not say it.
+fn correction(vars: &Vars) -> Option<String> {
+    let action = match power_source(vars)? {
+        "Mains" if has_status(vars, "BOOST") => "Raising",
+        "Mains" if has_status(vars, "TRIM") => "Lowering",
+        "Mains" => return Some("None".into()),
+        _ => return Some("None, on battery".into()),
+    };
+    Some(
+        match (
+            number(vars, "input.voltage"),
+            number(vars, "output.voltage"),
+        ) {
+            (Some(input), Some(output)) => format!("{action} {input:.0} V to {output:.0} V"),
+            _ => action.into(),
+        },
+    )
 }
 
 /// Explanation of a line in the popup, shown under the pointer.
 pub fn help(name: &str) -> &'static str {
     match name {
         "State" => {
-            "Whether the server answers. \"No connection\" means that it is off or that this computer cannot reach it."
+            "Whether the server runs. \"No connection\" and \"Not reporting\" mean that it is off or that nothing can be heard from it. \"Shut down\" means that it said so."
         }
         "In this state for" => {
             "Time since the last change. \"over\" means at least this long: the applet did not see the change, for example because this computer slept."
+        }
+        "No direct connection for" => {
+            "The server reports over the internet, but this computer cannot reach it. The VPN to the home network runs in a container on the server, so it is down while the containers wait."
+        }
+        "VMs and containers" => {
+            "After a power cut the server is on, but starts them only with mains power and enough charge in the UPS."
+        }
+        "Last report" => "When the server last sent its state to server-watch.",
+        "server-watch" => "Why there is no answer from server-watch, where the server reports.",
+        "Values from" => {
+            "The UPS cannot be read directly now. These values come from the last report of the server."
         }
         "Powered by" => {
             "Where the power of the server comes from now: the mains, or the battery of the UPS during a power cut."
@@ -369,7 +532,10 @@ mod tests {
         let now = SystemTime::now();
         let mut state = State::default();
         state.record(Ok(vars(status, voltage, charge)), now);
-        (state.ups_label(), state.ups_severity(&Config::default()))
+        (
+            state.ups_label(now),
+            state.ups_severity(&Config::default(), now),
+        )
     }
 
     #[test]
@@ -404,11 +570,14 @@ mod tests {
         state.record(Ok(vars("OL", "220", "100")), start);
         let soon = start + Duration::from_secs(5);
         state.record(Err(Error::Unreachable("x".into())), soon);
-        assert_eq!(state.ups_label(), "220 V");
+        assert_eq!(state.ups_label(soon), "220 V");
         let later = start + Duration::from_secs(3 * 3600 + 120);
         state.record(Err(Error::Unreachable("x".into())), later);
-        assert_eq!(state.ups_label(), "?");
-        assert_eq!(state.ups_severity(&Config::default()), Severity::Unknown);
+        assert_eq!(state.ups_label(later), "?");
+        assert_eq!(
+            state.ups_severity(&Config::default(), later),
+            Severity::Unknown
+        );
         assert_eq!(
             state.server_rows(later),
             [
@@ -438,7 +607,10 @@ mod tests {
     fn never_connected_is_unknown_not_off() {
         let now = SystemTime::now();
         let mut state = State::default();
-        assert_eq!(state.ups_severity(&Config::default()), Severity::Unknown);
+        assert_eq!(
+            state.ups_severity(&Config::default(), now),
+            Severity::Unknown
+        );
         state.record(Err(Error::Unreachable("x".into())), now);
         assert_eq!(
             state.server_rows(now),
@@ -454,10 +626,13 @@ mod tests {
         let now = SystemTime::now();
         let mut state = State::default();
         state.record(Err(Error::NoData("DATA-STALE".into())), now);
-        assert_eq!(state.server_severity(), Severity::Good);
+        assert_eq!(state.server_severity(now), Severity::Good);
         assert_eq!(state.server_rows(now)[0], ("State", "Running".to_string()));
-        assert_eq!(state.ups_severity(&Config::default()), Severity::Unknown);
-        assert_eq!(state.ups_rows(), [("UPS data", "None".to_string())]);
+        assert_eq!(
+            state.ups_severity(&Config::default(), now),
+            Severity::Unknown
+        );
+        assert_eq!(state.ups_rows(now), [("UPS data", "None".to_string())]);
         assert!(!help("UPS data").is_empty());
     }
 
@@ -466,8 +641,11 @@ mod tests {
         let now = SystemTime::now();
         let mut state = State::default();
         state.record(Ok(vars("OB DISCHRG", "0", "80")), now);
-        assert_eq!(state.server_severity(), Severity::Good);
-        assert_eq!(state.ups_severity(&Config::default()), Severity::Critical);
+        assert_eq!(state.server_severity(now), Severity::Good);
+        assert_eq!(
+            state.ups_severity(&Config::default(), now),
+            Severity::Critical
+        );
         assert_eq!(value(&state.server_rows(now), "Powered by"), "UPS battery");
     }
 
@@ -489,7 +667,10 @@ mod tests {
             vars.insert("output.voltage".into(), "215".into());
             state.record(Ok(vars), now);
             assert_eq!(value(&state.server_rows(now), "Powered by"), source);
-            assert_eq!(value(&state.ups_rows(), "Voltage correction"), correction);
+            assert_eq!(
+                value(&state.ups_rows(now), "Voltage correction"),
+                correction
+            );
         }
     }
 
@@ -499,7 +680,12 @@ mod tests {
         let mut state = State::default();
         state.record(Ok(vars("CAL", "183", "80")), now);
         assert!(state.server_rows(now).iter().all(|r| r.0 != "Powered by"));
-        assert!(state.ups_rows().iter().all(|r| r.0 != "Voltage correction"));
+        assert!(
+            state
+                .ups_rows(now)
+                .iter()
+                .all(|r| r.0 != "Voltage correction")
+        );
     }
 
     #[test]
@@ -511,7 +697,7 @@ mod tests {
         vars.insert("ups.load".into(), "20".into());
         state.record(Ok(vars), now);
         let mut rows = state.server_rows(now);
-        rows.extend(state.ups_rows());
+        rows.extend(state.ups_rows(now));
         assert_eq!(rows.len(), 11);
         for (name, _) in rows {
             assert!(!help(name).is_empty(), "{name}");
@@ -676,6 +862,149 @@ mod tests {
             (90_000, "1 d 1 h"),
         ] {
             assert_eq!(duration(Duration::from_secs(seconds)), text);
+        }
+    }
+
+    fn summary(state: Condition, age: u64, waiting: bool) -> Summary {
+        Summary {
+            state,
+            age,
+            report: Report {
+                status: "OB DISCHRG".into(),
+                charge: Some(64.0),
+                runtime: None,
+                voltage: Some(160.0),
+                guests: Some(Guests {
+                    running: 8,
+                    waiting,
+                }),
+            },
+        }
+    }
+
+    /// NUT has not answered since `start`, server-watch has.
+    fn without_nut(summary: Summary) -> (State, SystemTime) {
+        let start = SystemTime::now();
+        let mut state = State::default();
+        state.record(Ok(vars("OL", "220", "100")), start);
+        let now = start + Duration::from_secs(3600);
+        for _ in 0..2 {
+            state.record(Err(Error::Unreachable("x".into())), now);
+        }
+        state.record_watch(Ok(summary), now);
+        (state, now)
+    }
+
+    #[test]
+    fn a_server_that_reports_is_running_while_its_guests_wait() {
+        let (state, now) = without_nut(summary(Condition::Running, 20, true));
+        assert_eq!(
+            state.server_rows(now),
+            [
+                ("State", "Running".to_string()),
+                ("No direct connection for", "1 h 0 min".to_string()),
+                ("VMs and containers", "Waiting for mains power".to_string()),
+                ("Powered by", "UPS battery".to_string()),
+                ("Shuts down at UPS charge", "30%".to_string()),
+            ]
+        );
+        assert_eq!(state.server_severity(now), Severity::Warning);
+        assert_eq!(state.ups_label(now), "64%");
+        let ups = state.ups_rows(now);
+        assert_eq!(value(&ups, "Mains voltage"), "160 V");
+        assert_eq!(value(&ups, "Values from"), "server-watch, 20 s ago");
+    }
+
+    #[test]
+    fn an_old_report_does_not_prove_that_the_server_runs() {
+        let (state, now) = without_nut(summary(Condition::Running, 140, false));
+        assert_eq!(value(&state.server_rows(now), "State"), "Running");
+        let later = now + Duration::from_secs(20);
+        assert_eq!(value(&state.server_rows(later), "State"), "No connection");
+        assert_eq!(value(&state.server_rows(later), "Last report"), "2 min ago");
+        assert_eq!(state.ups_label(later), "?");
+        assert_eq!(state.server_severity(later), Severity::Unknown);
+    }
+
+    #[test]
+    fn stopped_and_silent_are_told_apart() {
+        for (condition, text) in [
+            (Condition::Stopped, "Shut down"),
+            (Condition::Silent, "Not reporting"),
+        ] {
+            let (state, now) = without_nut(summary(condition, 7200, false));
+            assert_eq!(
+                state.server_rows(now),
+                [
+                    ("State", text.to_string()),
+                    ("Last report", "2 h 0 min ago".to_string())
+                ]
+            );
+            assert_eq!(state.ups_label(now), "?");
+        }
+    }
+
+    #[test]
+    fn a_lost_answer_of_server_watch_keeps_the_last_one_for_a_while() {
+        let (mut state, now) = without_nut(summary(Condition::Stopped, 60, false));
+        state.record_watch(Err("no answer".into()), now);
+        assert_eq!(value(&state.server_rows(now), "State"), "Shut down");
+        let later = now + WATCH_FRESH;
+        assert_eq!(value(&state.server_rows(later), "State"), "No connection");
+        assert_eq!(
+            value(&state.server_rows(later), "server-watch"),
+            "no answer"
+        );
+    }
+
+    #[test]
+    fn nut_is_preferred_and_the_guests_come_from_server_watch() {
+        let now = SystemTime::now();
+        let mut state = State::default();
+        state.record(Ok(vars("OL", "220", "100")), now);
+        state.record_watch(Ok(summary(Condition::Running, 20, false)), now);
+        assert_eq!(state.ups_label(now), "220 V");
+        let rows = state.server_rows(now);
+        assert_eq!(value(&rows, "VMs and containers"), "8 running");
+        assert_eq!(value(&rows, "Powered by"), "Mains");
+        assert!(state.ups_rows(now).iter().all(|row| row.0 != "Values from"));
+    }
+
+    #[test]
+    fn a_report_warns_with_the_limits_that_nut_gave_before() {
+        let mut low = summary(Condition::Running, 20, true);
+        low.report.status = "OL CHRG".into();
+        low.report.charge = Some(12.0);
+        low.report.voltage = Some(220.0);
+        let (state, now) = without_nut(low.clone());
+        assert_eq!(
+            state.ups_severity(&Config::default(), now),
+            Severity::Warning
+        );
+        low.report.charge = Some(90.0);
+        low.report.voltage = Some(170.0);
+        let (state, now) = without_nut(low);
+        assert_eq!(
+            state.ups_severity(&Config::default(), now),
+            Severity::Warning
+        );
+    }
+
+    #[test]
+    fn the_reason_to_wait_comes_from_the_report() {
+        let now = SystemTime::now();
+        for (status, reason) in [
+            ("OB DISCHRG", "Waiting for mains power"),
+            ("OL CHRG", "Waiting for UPS charge"),
+            ("", "Waiting"),
+        ] {
+            let mut state = State::default();
+            // NUT answers, but has lost the UPS.
+            state.record(Err(Error::NoData("DATA-STALE".into())), now);
+            let mut report = summary(Condition::Running, 20, true);
+            report.report.status = status.into();
+            state.record_watch(Ok(report), now);
+            assert_eq!(value(&state.server_rows(now), "VMs and containers"), reason);
         }
     }
 }

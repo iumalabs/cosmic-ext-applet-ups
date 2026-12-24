@@ -5,6 +5,7 @@ mod config;
 mod nut;
 mod state;
 mod store;
+mod watch;
 
 use config::Config;
 
@@ -27,16 +28,19 @@ fn print_once() {
     let mut state = state::State::default();
     let now = std::time::SystemTime::now();
     state.record(result, now);
+    if !config.watch_url.is_empty() {
+        state.record_watch(watch::read(&config.watch_url), now);
+    }
     for (title, severity, rows) in [
-        ("Server", state.server_severity(), state.server_rows(now)),
-        ("UPS", state.ups_severity(&config), state.ups_rows()),
+        ("Server", state.server_severity(now), state.server_rows(now)),
+        ("UPS", state.ups_severity(&config, now), state.ups_rows(now)),
     ] {
         println!("{title} [{severity:?}]");
         for (name, value) in rows {
             println!("  {name}: {value}");
         }
     }
-    println!("Panel: {}", state.ups_label());
+    println!("Panel: {}", state.ups_label(now));
     if let Some(error) = &state.last_error {
         println!("Error: {error}");
     }
