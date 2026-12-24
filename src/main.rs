@@ -28,15 +28,15 @@ fn print_once() {
     let now = std::time::SystemTime::now();
     state.record(result, now);
     for (title, severity, rows) in [
-        ("Server", state.server_severity(now), state.server_rows(now)),
-        ("UPS", state.ups_severity(&config, now), state.ups_rows(now)),
+        ("Server", state.server_severity(), state.server_rows(now)),
+        ("UPS", state.ups_severity(&config), state.ups_rows()),
     ] {
         println!("{title} [{severity:?}]");
         for (name, value) in rows {
             println!("  {name}: {value}");
         }
     }
-    println!("Panel: {}", state.ups_label(now));
+    println!("Panel: {}", state.ups_label());
     if let Some(error) = &state.last_error {
         println!("Error: {error}");
     }

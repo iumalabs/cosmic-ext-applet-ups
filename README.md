@@ -7,7 +7,7 @@ The panel shows two icons. The color of each one is about that device only.
 | Icon | Color | Meaning |
 | --- | --- | --- |
 | Server | Green | The server answers |
-| Server | Grey | No connection for 20 seconds, or for two reads with a long refresh interval. The server is off, or there is no route to it (VPN off, not at home) |
+| Server | Grey | No answer for 20 seconds and to at least two reads. The server is off, or there is no route to it (VPN off, not at home) |
 | UPS, `198 V` | Green | Mains is fine |
 | UPS, `175 V` | Yellow | Voltage is close to the level where the UPS switches to battery, or the charge is close to the level where the server shuts down |
 | UPS, `48%` | Red | The UPS runs on battery, the number is the charge |

@@ -38,7 +38,8 @@ pub enum Message {
 
 impl Applet {
     fn new_state(config: &Config) -> State {
-        let saved = store::path().and_then(|p| store::load(&p, &config.host, SystemTime::now()));
+        let saved =
+            store::path().and_then(|p| store::load(&p, &config.server(), SystemTime::now()));
         State::restore(config.refresh(), saved)
     }
 
@@ -53,7 +54,7 @@ impl Applet {
         }
         self.saved = Some(now);
         if let Some(path) = store::path()
-            && let Err(error) = store::save(&path, &self.config.host, &self.state)
+            && let Err(error) = store::save(&path, &self.config.server(), &self.state)
         {
             eprintln!("cannot save the timer: {error}");
         }
@@ -162,9 +163,9 @@ impl cosmic::Application for Applet {
                     return self.poll();
                 }
                 let now = SystemTime::now();
-                let before = self.state.timer.since;
+                let before = self.state.timer.clone();
                 self.state.record(result, now);
-                self.save_timer(before != self.state.timer.since, now);
+                self.save_timer(self.state.timer.changed(&before), now);
             }
             Message::UpdateConfig(config) => {
                 if config != self.config {
@@ -172,7 +173,7 @@ impl cosmic::Application for Applet {
                     if source(&config) != source(&self.config) {
                         self.state = Self::new_state(&config);
                     }
-                    self.state.refresh = config.refresh();
+                    self.state.set_refresh(config.refresh());
                     self.config = config;
                     return self.poll();
                 }
@@ -201,7 +202,7 @@ impl cosmic::Application for Applet {
                     if let Err(error) = self.config.save_refresh(*seconds) {
                         eprintln!("cannot save the settings: {error}");
                     }
-                    self.state.refresh = self.config.refresh();
+                    self.state.set_refresh(self.config.refresh());
                     return self.poll();
                 }
             }
@@ -220,14 +221,13 @@ impl cosmic::Application for Applet {
     /// Panel: server icon, then UPS icon with the mains voltage or the charge.
     /// The color of each icon shows the state of that device only.
     fn view(&self) -> Element<'_, Message> {
-        let now = SystemTime::now();
-        let ups = self.state.ups_severity(&self.config, now);
-        let mut label = self.core.applet.text(self.state.ups_label(now));
+        let ups = self.state.ups_severity(&self.config);
+        let mut label = self.core.applet.text(self.state.ups_label());
         if ups != Severity::Good {
             label = label.class(cosmic::theme::Text::Color(color(ups)));
         }
         let content = widget::row::with_capacity(3)
-            .push(self.icon(SERVER_ICON, self.state.server_severity(now)))
+            .push(self.icon(SERVER_ICON, self.state.server_severity()))
             .push(self.icon(UPS_ICON, ups))
             .push(label)
             .spacing(6)
@@ -258,7 +258,7 @@ impl cosmic::Application for Applet {
             .add(row("Refresh every", refresh));
         let content = widget::column::with_capacity(3)
             .push(section("Server", self.state.server_rows(now)))
-            .push(section("UPS", self.state.ups_rows(now)))
+            .push(section("UPS", self.state.ups_rows()))
             .push(settings)
             .spacing(16)
             .padding(12);

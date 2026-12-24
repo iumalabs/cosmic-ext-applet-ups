@@ -22,15 +22,15 @@ pub fn path() -> Option<PathBuf> {
     Some(base.join("cosmic-applet-ups/timer"))
 }
 
-/// One line: host, connected, exact, since, last answer, last read (Unix seconds, `-` for none).
-pub fn save(path: &Path, host: &str, state: &State) -> io::Result<()> {
+/// One line: server (host and port), connected, exact, since, last answer, last read (Unix seconds, `-` for none).
+pub fn save(path: &Path, server: &str, state: &State) -> io::Result<()> {
     let seconds = |t: Option<SystemTime>| {
         t.and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or("-".to_string(), |d| d.as_secs().to_string())
     };
     let timer = &state.timer;
     let line = format!(
-        "{host} {} {} {} {} {}\n",
+        "{server} {} {} {} {} {}\n",
         timer.connected == Some(true),
         timer.exact,
         seconds(timer.since),
@@ -46,25 +46,31 @@ pub fn save(path: &Path, host: &str, state: &State) -> io::Result<()> {
     fs::rename(&new, path)
 }
 
-/// Timer and last answer for this host. `None` if there is no usable file.
-pub fn load(path: &Path, host: &str, now: SystemTime) -> Option<(Timer, Option<SystemTime>)> {
+/// Timer and last answer for this server. `None` if there is no usable file.
+pub fn load(path: &Path, server: &str, now: SystemTime) -> Option<(Timer, Option<SystemTime>)> {
     let text = fs::read_to_string(path).ok()?;
     let fields: Vec<&str> = text.split_whitespace().collect();
-    let [saved_host, connected, exact, since, answer, read] = fields[..] else {
+    let [saved_server, connected, exact, since, answer, read] = fields[..] else {
         return None;
     };
     let time = |s: &str| UNIX_EPOCH.checked_add(Duration::from_secs(s.parse().ok()?));
-    let read = time(read)?;
-    // A time in the future means that the clock was changed.
-    let pause = now.duration_since(read).ok()?;
-    if saved_host != host {
+    // No last read: the server has not answered yet.
+    let last_read = if read == "-" {
+        None
+    } else {
+        let read = time(read)?;
+        // A time in the future means that the clock was changed.
+        let pause = now.duration_since(read).ok()?;
+        Some(if pause < RESTART { now } else { read })
+    };
+    if saved_server != server {
         return None;
     }
     let timer = Timer {
         connected: Some(connected.parse().ok()?),
         since: Some(time(since)?),
         exact: exact.parse().ok()?,
-        last_read: Some(if pause < RESTART { now } else { read }),
+        last_read,
     };
     Some((timer, time(answer)))
 }
@@ -105,7 +111,7 @@ mod tests {
             state.server_rows(now),
             [("State", "Connecting".to_string())]
         );
-        assert!(!state.connected(now));
+        assert!(!state.connected());
         state
     }
 
@@ -134,6 +140,25 @@ mod tests {
         let mut state = restored(&path, now);
         state.record(Err(Error::Unreachable("x".into())), now);
         assert_eq!(rows(&state, now), "2 h 0 min");
+    }
+
+    #[test]
+    fn a_server_that_never_answered_keeps_the_time() {
+        let start = UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let path = file("never");
+        let mut state = State::default();
+        for second in (0..=60).step_by(5) {
+            let error = Error::Unreachable("x".into());
+            state.record(Err(error), start + Duration::from_secs(second));
+        }
+        save(&path, "h", &state).unwrap();
+        let now = start + Duration::from_secs(120);
+        let mut state = restored(&path, now);
+        state.record(Err(Error::Unreachable("x".into())), now);
+        assert_eq!(rows(&state, now), "over 2 min");
+        // Nothing is known about the time before the first answer.
+        state.record(Ok(Vars::new()), now + Duration::from_secs(5));
+        assert_eq!(rows(&state, now + Duration::from_secs(5)), "over 0 s");
     }
 
     #[test]

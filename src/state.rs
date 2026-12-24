@@ -30,7 +30,16 @@ pub struct Timer {
     pub since: Option<SystemTime>,
     /// The change itself was seen. Otherwise the state may be older than `since`.
     pub exact: bool,
+    /// Last read, but after a gap only from the next answer on: until then, a change can have
+    /// happened unseen.
     pub last_read: Option<SystemTime>,
+}
+
+impl Timer {
+    /// The saved timer is out of date.
+    pub fn changed(&self, before: &Self) -> bool {
+        (self.connected, self.since, self.exact) != (before.connected, before.since, before.exact)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -39,8 +48,12 @@ pub struct State {
     /// Last answer of the NUT server, with or without UPS data.
     pub last_answer: Option<SystemTime>,
     pub last_error: Option<Error>,
+    /// Unanswered reads since the last answer.
+    failures: u32,
     /// Time between two reads.
-    pub refresh: Duration,
+    refresh: Duration,
+    /// The longest interval since the last read, if the interval was changed.
+    longest_refresh: Duration,
     pub timer: Timer,
     /// Something was read since the start; before that, saved times prove nothing.
     started: bool,
@@ -51,33 +64,47 @@ impl State {
         let (timer, last_answer) = saved.unwrap_or_default();
         Self {
             refresh,
+            longest_refresh: refresh,
             timer,
             last_answer,
             ..Self::default()
         }
     }
 
+    pub fn set_refresh(&mut self, refresh: Duration) {
+        self.longest_refresh = self.longest_refresh.max(refresh);
+        self.refresh = refresh;
+    }
+
     pub fn record(&mut self, result: Result<Vars, Error>, now: SystemTime) {
         match result {
             Ok(vars) => {
                 self.vars = vars;
-                self.last_answer = Some(now);
+                self.answered(now);
                 self.last_error = None;
             }
             Err(error) => {
                 if matches!(error, Error::NoData(_)) {
                     self.vars.clear();
-                    self.last_answer = Some(now);
+                    self.answered(now);
+                } else {
+                    self.failures = self.failures.saturating_add(1);
                 }
                 self.last_error = Some(error);
             }
         }
         self.started = true;
         self.update_timer(now);
+        self.longest_refresh = self.refresh;
+    }
+
+    fn answered(&mut self, now: SystemTime) {
+        self.last_answer = Some(now);
+        self.failures = 0;
     }
 
     fn update_timer(&mut self, now: SystemTime) {
-        let connected = self.connected(now);
+        let connected = self.still_connected(now);
         // The laptop slept or the applet did not run: anything may have happened.
         let gap = self
             .timer
@@ -92,7 +119,9 @@ impl State {
             self.timer.exact = self.last_answer.is_some();
         }
         self.timer.connected = Some(connected);
-        self.timer.last_read = Some(now);
+        if !gap || self.failures == 0 {
+            self.timer.last_read = Some(now);
+        }
     }
 
     fn time_in_state(&self, now: SystemTime) -> Option<(&'static str, String)> {
@@ -105,20 +134,24 @@ impl State {
         Some(("In this state for", text))
     }
 
-    /// Two reads in a row have to fail, also with a long interval.
+    /// A longer time without an answer is more than one lost read.
     fn grace(&self) -> Duration {
-        MIN_GRACE.max(self.refresh * 2 + Duration::from_secs(5))
+        MIN_GRACE.max(self.longest_refresh * 2 + Duration::from_secs(5))
     }
 
-    /// The machine that runs the NUT server answers.
-    pub fn connected(&self, now: SystemTime) -> bool {
-        if !self.started {
+    /// Two reads in a row have to fail, and the last answer has to be old enough.
+    fn still_connected(&self, now: SystemTime) -> bool {
+        let Some(at) = self.last_answer else {
             return false;
-        }
-        match (&self.last_error, self.last_answer) {
-            (Some(Error::Unreachable(_)), Some(at)) => age(at, now) < self.grace(),
-            (_, at) => at.is_some(),
-        }
+        };
+        let silence = age(at, now);
+        self.failures == 0 || silence < MIN_GRACE || (self.failures == 1 && silence < self.grace())
+    }
+
+    /// The machine that runs the NUT server answers. Changes only with a read, together with the
+    /// timer.
+    pub fn connected(&self) -> bool {
+        self.started && self.timer.connected == Some(true)
     }
 
     fn number(&self, name: &str) -> Option<f64> {
@@ -135,16 +168,16 @@ impl State {
             .is_some_and(|s| s.split_whitespace().any(|f| f == flag))
     }
 
-    pub fn server_severity(&self, now: SystemTime) -> Severity {
-        if self.connected(now) {
+    pub fn server_severity(&self) -> Severity {
+        if self.connected() {
             Severity::Good
         } else {
             Severity::Unknown
         }
     }
 
-    pub fn ups_severity(&self, config: &Config, now: SystemTime) -> Severity {
-        if !self.connected(now) || self.vars.is_empty() {
+    pub fn ups_severity(&self, config: &Config) -> Severity {
+        if !self.connected() || self.vars.is_empty() {
             return Severity::Unknown;
         }
         let near = |value: Option<f64>, limit: Option<f64>, margin: f64| matches!((value, limit), (Some(v), Some(l)) if v <= l + margin);
@@ -166,8 +199,8 @@ impl State {
     }
 
     /// Short text next to the UPS icon in the panel.
-    pub fn ups_label(&self, now: SystemTime) -> String {
-        if !self.connected(now) {
+    pub fn ups_label(&self) -> String {
+        if !self.connected() {
             return "?".into();
         }
         if self.has_status("OB") {
@@ -186,7 +219,7 @@ impl State {
         if !self.started {
             return vec![("State", "Connecting".to_string())];
         }
-        if self.connected(now) {
+        if self.connected() {
             let mut rows = vec![("State", "Running".to_string())];
             rows.extend(self.time_in_state(now));
             if let Some(source) = self.power_source() {
@@ -202,8 +235,8 @@ impl State {
         rows
     }
 
-    pub fn ups_rows(&self, now: SystemTime) -> Rows {
-        if !self.connected(now) || self.vars.is_empty() {
+    pub fn ups_rows(&self) -> Rows {
+        if !self.connected() || self.vars.is_empty() {
             return vec![("UPS data", "None".to_string())];
         }
         let mut rows = Rows::new();
@@ -336,10 +369,7 @@ mod tests {
         let now = SystemTime::now();
         let mut state = State::default();
         state.record(Ok(vars(status, voltage, charge)), now);
-        (
-            state.ups_label(now),
-            state.ups_severity(&Config::default(), now),
-        )
+        (state.ups_label(), state.ups_severity(&Config::default()))
     }
 
     #[test]
@@ -374,14 +404,11 @@ mod tests {
         state.record(Ok(vars("OL", "220", "100")), start);
         let soon = start + Duration::from_secs(5);
         state.record(Err(Error::Unreachable("x".into())), soon);
-        assert_eq!(state.ups_label(soon), "220 V");
+        assert_eq!(state.ups_label(), "220 V");
         let later = start + Duration::from_secs(3 * 3600 + 120);
         state.record(Err(Error::Unreachable("x".into())), later);
-        assert_eq!(state.ups_label(later), "?");
-        assert_eq!(
-            state.ups_severity(&Config::default(), later),
-            Severity::Unknown
-        );
+        assert_eq!(state.ups_label(), "?");
+        assert_eq!(state.ups_severity(&Config::default()), Severity::Unknown);
         assert_eq!(
             state.server_rows(later),
             [
@@ -394,25 +421,24 @@ mod tests {
     #[test]
     fn one_lost_answer_is_not_enough_with_a_long_interval() {
         let start = SystemTime::now();
-        let mut state = State {
-            refresh: Duration::from_secs(30),
-            ..State::default()
-        };
+        let mut state = State::default();
+        state.set_refresh(Duration::from_secs(30));
         state.record(Ok(vars("OL", "220", "100")), start);
         let first = start + Duration::from_secs(34);
         state.record(Err(Error::Unreachable("x".into())), first);
-        assert!(state.connected(first));
-        assert!(!state.connected(start + Duration::from_secs(66)));
+        assert!(state.connected());
+        state.record(
+            Err(Error::Unreachable("x".into())),
+            start + Duration::from_secs(66),
+        );
+        assert!(!state.connected());
     }
 
     #[test]
     fn never_connected_is_unknown_not_off() {
         let now = SystemTime::now();
         let mut state = State::default();
-        assert_eq!(
-            state.ups_severity(&Config::default(), now),
-            Severity::Unknown
-        );
+        assert_eq!(state.ups_severity(&Config::default()), Severity::Unknown);
         state.record(Err(Error::Unreachable("x".into())), now);
         assert_eq!(
             state.server_rows(now),
@@ -428,13 +454,10 @@ mod tests {
         let now = SystemTime::now();
         let mut state = State::default();
         state.record(Err(Error::NoData("DATA-STALE".into())), now);
-        assert_eq!(state.server_severity(now), Severity::Good);
+        assert_eq!(state.server_severity(), Severity::Good);
         assert_eq!(state.server_rows(now)[0], ("State", "Running".to_string()));
-        assert_eq!(
-            state.ups_severity(&Config::default(), now),
-            Severity::Unknown
-        );
-        assert_eq!(state.ups_rows(now), [("UPS data", "None".to_string())]);
+        assert_eq!(state.ups_severity(&Config::default()), Severity::Unknown);
+        assert_eq!(state.ups_rows(), [("UPS data", "None".to_string())]);
         assert!(!help("UPS data").is_empty());
     }
 
@@ -443,11 +466,8 @@ mod tests {
         let now = SystemTime::now();
         let mut state = State::default();
         state.record(Ok(vars("OB DISCHRG", "0", "80")), now);
-        assert_eq!(state.server_severity(now), Severity::Good);
-        assert_eq!(
-            state.ups_severity(&Config::default(), now),
-            Severity::Critical
-        );
+        assert_eq!(state.server_severity(), Severity::Good);
+        assert_eq!(state.ups_severity(&Config::default()), Severity::Critical);
         assert_eq!(value(&state.server_rows(now), "Powered by"), "UPS battery");
     }
 
@@ -469,10 +489,7 @@ mod tests {
             vars.insert("output.voltage".into(), "215".into());
             state.record(Ok(vars), now);
             assert_eq!(value(&state.server_rows(now), "Powered by"), source);
-            assert_eq!(
-                value(&state.ups_rows(now), "Voltage correction"),
-                correction
-            );
+            assert_eq!(value(&state.ups_rows(), "Voltage correction"), correction);
         }
     }
 
@@ -482,12 +499,7 @@ mod tests {
         let mut state = State::default();
         state.record(Ok(vars("CAL", "183", "80")), now);
         assert!(state.server_rows(now).iter().all(|r| r.0 != "Powered by"));
-        assert!(
-            state
-                .ups_rows(now)
-                .iter()
-                .all(|r| r.0 != "Voltage correction")
-        );
+        assert!(state.ups_rows().iter().all(|r| r.0 != "Voltage correction"));
     }
 
     #[test]
@@ -499,7 +511,7 @@ mod tests {
         vars.insert("ups.load".into(), "20".into());
         state.record(Ok(vars), now);
         let mut rows = state.server_rows(now);
-        rows.extend(state.ups_rows(now));
+        rows.extend(state.ups_rows());
         assert_eq!(rows.len(), 11);
         for (name, _) in rows {
             assert!(!help(name).is_empty(), "{name}");
@@ -556,6 +568,103 @@ mod tests {
         run(&mut state, start, 9125, 9200, false);
         run(&mut state, start, 16320, 16320, false);
         assert_eq!(time(&state, start, 16320), "2 h 0 min");
+    }
+
+    fn fail(state: &mut State, start: SystemTime, second: u64) {
+        let error = Error::Unreachable("x".into());
+        state.record(Err(error), start + Duration::from_secs(second));
+    }
+
+    fn shown_state(state: &State, start: SystemTime, second: u64) -> String {
+        value(
+            &state.server_rows(start + Duration::from_secs(second)),
+            "State",
+        )
+        .to_string()
+    }
+
+    #[test]
+    fn the_second_lost_answer_means_no_connection() {
+        for (interval, reads) in [
+            (10, [10, 20]),
+            (10, [14, 24]),
+            (30, [30, 60]),
+            (30, [34, 64]),
+        ] {
+            let start = SystemTime::now();
+            let mut state = State::default();
+            state.set_refresh(Duration::from_secs(interval));
+            state.record(Ok(vars("OL", "220", "100")), start);
+            fail(&mut state, start, reads[0]);
+            assert_eq!(shown_state(&state, start, reads[0]), "Running");
+            fail(&mut state, start, reads[1]);
+            assert_eq!(shown_state(&state, start, reads[1]), "No connection");
+        }
+    }
+
+    #[test]
+    fn state_and_time_change_together() {
+        let start = SystemTime::now();
+        let mut state = State::default();
+        run(&mut state, start, 0, 600, true);
+        run(&mut state, start, 605, 615, false);
+        // The next read is still waiting for an answer.
+        for second in 616..630 {
+            assert_eq!(shown_state(&state, start, second), "Running");
+            assert_eq!(time(&state, start, second), "over 10 min");
+        }
+        fail(&mut state, start, 630);
+        assert_eq!(shown_state(&state, start, 630), "No connection");
+        assert_eq!(time(&state, start, 630), "30 s");
+    }
+
+    #[test]
+    fn a_shorter_interval_does_not_look_like_sleep() {
+        let start = SystemTime::now();
+        let mut state = State::default();
+        state.set_refresh(Duration::from_secs(30));
+        for second in [0, 30, 60, 90, 120] {
+            state.record(
+                Ok(vars("OL", "220", "100")),
+                start + Duration::from_secs(second),
+            );
+        }
+        state.set_refresh(Duration::from_secs(5));
+        state.set_refresh(Duration::from_secs(2));
+        run(&mut state, start, 149, 180, true);
+        assert_eq!(time(&state, start, 180), "over 3 min");
+        // The new interval counts from the first read on.
+        run(&mut state, start, 230, 230, true);
+        assert_eq!(time(&state, start, 230), "over 0 s");
+    }
+
+    #[test]
+    fn lost_answers_after_sleep_do_not_hide_the_gap() {
+        for lost in [1, 2, 10] {
+            let start = SystemTime::now();
+            let mut state = State::default();
+            run(&mut state, start, 0, 60, false);
+            run(&mut state, start, 65, 600, true);
+            // The network of the laptop is not ready yet.
+            let back = 9000 + lost * 5;
+            run(&mut state, start, 9000, back - 5, false);
+            run(&mut state, start, back, back + 120, true);
+            assert_eq!(time(&state, start, back + 120), "over 2 min", "{lost}");
+        }
+    }
+
+    #[test]
+    fn a_new_state_is_a_change_also_with_the_same_time() {
+        let start = SystemTime::now();
+        let mut state = State::default();
+        run(&mut state, start, 0, 0, true);
+        let before = state.timer.clone();
+        run(&mut state, start, 5, 15, false);
+        assert!(!state.timer.changed(&before));
+        // One answer only, so "No connection" counts from the same moment.
+        fail(&mut state, start, 20);
+        assert_eq!(state.timer.since, before.since);
+        assert!(state.timer.changed(&before));
     }
 
     #[test]

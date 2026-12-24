@@ -46,6 +46,11 @@ impl Config {
         Duration::from_secs(u64::from(self.refresh_seconds.max(1)))
     }
 
+    /// Which server the saved timer belongs to.
+    pub fn server(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+
     pub fn save_refresh(&mut self, seconds: u16) -> Result<(), cosmic_config::Error> {
         let context = cosmic_config::Config::new(APP_ID, Self::VERSION)?;
         self.set_refresh_seconds(&context, seconds).map(|_| ())
@@ -73,6 +78,16 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(loaded.refresh(), Duration::from_secs(30));
         assert_eq!(loaded.host, Config::default().host);
+    }
+
+    #[test]
+    fn another_port_is_another_server() {
+        let config = Config::default();
+        let other = Config {
+            port: config.port + 1,
+            ..config.clone()
+        };
+        assert_ne!(config.server(), other.server());
     }
 
     #[test]
