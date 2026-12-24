@@ -13,7 +13,7 @@ The panel shows two icons. The color of each one is about that device only.
 | UPS, `48%` | Red | The UPS runs on battery, the number is the charge |
 | UPS, `?` | Grey | No UPS data |
 
-A click opens the details.
+A click opens the details. Hold the pointer on a line to see what it means.
 
 ## Install
 

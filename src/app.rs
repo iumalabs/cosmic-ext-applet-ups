@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use cosmic::iced::platform_specific::shell::wayland::commands::popup::{destroy_popup, get_popup};
 use cosmic::iced::{Alignment, Color, Limits, Subscription, time, window::Id};
@@ -9,7 +9,7 @@ use cosmic::widget;
 
 use crate::config::{APP_ID, Config, REFRESH_CHOICES};
 use crate::nut;
-use crate::state::{Rows, Severity, State};
+use crate::state::{Rows, Severity, State, help};
 use crate::store;
 
 const SERVER_ICON: &str = "network-server-symbolic";
@@ -83,10 +83,25 @@ impl Applet {
     }
 }
 
+/// A line of the popup that explains itself when the pointer rests on it.
+fn row(
+    name: &'static str,
+    value: impl Into<Element<'static, Message>>,
+) -> Element<'static, Message> {
+    let explanation = widget::container(widget::text::caption(help(name))).max_width(280.0);
+    widget::tooltip(
+        widget::settings::item(name, value.into()),
+        explanation,
+        widget::tooltip::Position::Bottom,
+    )
+    .delay(Duration::from_millis(300))
+    .into()
+}
+
 fn section(title: &'static str, rows: Rows) -> Element<'static, Message> {
     let mut section = widget::settings::section().title(title);
     for (name, value) in rows {
-        section = section.add(widget::settings::item(name, widget::text(value)));
+        section = section.add(row(name, widget::text(value)));
     }
     section.into()
 }
@@ -240,7 +255,7 @@ impl cosmic::Application for Applet {
         );
         let settings = widget::settings::section()
             .title("Settings")
-            .add(widget::settings::item("Refresh every", refresh));
+            .add(row("Refresh every", refresh));
         let content = widget::column::with_capacity(3)
             .push(section("Server", self.state.server_rows(now)))
             .push(section("UPS", self.state.ups_rows(now)))

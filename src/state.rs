@@ -189,6 +189,9 @@ impl State {
         if self.connected(now) {
             let mut rows = vec![("State", "Running".to_string())];
             rows.extend(self.time_in_state(now));
+            if let Some(source) = self.power_source() {
+                rows.push(("Powered by", source.to_string()));
+            }
             if let Some(charge) = self.number("battery.charge.low") {
                 rows.push(("Shuts down at UPS charge", format!("{charge:.0}%")));
             }
@@ -201,9 +204,9 @@ impl State {
 
     pub fn ups_rows(&self, now: SystemTime) -> Rows {
         if !self.connected(now) || self.vars.is_empty() {
-            return vec![("State", "No data".to_string())];
+            return vec![("UPS data", "None".to_string())];
         }
-        let mut rows = vec![("Power source", self.power().to_string())];
+        let mut rows = Rows::new();
         let mut add = |name, var, unit| {
             if let Some(value) = self.number(var) {
                 rows.push((name, format!("{value:.0}{unit}")));
@@ -212,6 +215,14 @@ impl State {
         add("Mains voltage", "input.voltage", " V");
         add("Switches to battery below", "input.transfer.low", " V");
         add("Output voltage", "output.voltage", " V");
+        if let Some(correction) = self.correction() {
+            rows.push(("Voltage correction", correction));
+        }
+        let mut add = |name, var, unit| {
+            if let Some(value) = self.number(var) {
+                rows.push((name, format!("{value:.0}{unit}")));
+            }
+        };
         add("Charge", "battery.charge", "%");
         add("Load", "ups.load", "%");
         if let Some(seconds) = self.number("battery.runtime").filter(|s| *s >= 0.0) {
@@ -223,18 +234,68 @@ impl State {
         rows
     }
 
-    fn power(&self) -> &'static str {
+    /// `None` if the UPS does not say it.
+    fn power_source(&self) -> Option<&'static str> {
         if self.has_status("OB") {
-            "Battery"
-        } else if self.has_status("BOOST") {
-            "Mains, boosted"
-        } else if self.has_status("TRIM") {
-            "Mains, reduced"
+            Some("UPS battery")
         } else if self.has_status("OL") {
-            "Mains"
+            Some("Mains")
         } else {
-            "Unknown"
+            None
         }
+    }
+
+    /// What the UPS does with the mains voltage before it reaches the server.
+    /// `None` if the UPS does not say it.
+    fn correction(&self) -> Option<String> {
+        let action = match self.power_source()? {
+            "Mains" if self.has_status("BOOST") => "Raising",
+            "Mains" if self.has_status("TRIM") => "Lowering",
+            "Mains" => return Some("None".into()),
+            _ => return Some("None, on battery".into()),
+        };
+        Some(
+            match (self.number("input.voltage"), self.number("output.voltage")) {
+                (Some(input), Some(output)) => format!("{action} {input:.0} V to {output:.0} V"),
+                _ => action.into(),
+            },
+        )
+    }
+}
+
+/// Explanation of a line in the popup, shown under the pointer.
+pub fn help(name: &str) -> &'static str {
+    match name {
+        "State" => {
+            "Whether the server answers. \"No connection\" means that it is off or that this computer cannot reach it."
+        }
+        "In this state for" => {
+            "Time since the last change. \"over\" means at least this long: the applet did not see the change, for example because this computer slept."
+        }
+        "Powered by" => {
+            "Where the power of the server comes from now: the mains, or the battery of the UPS during a power cut."
+        }
+        "Shuts down at UPS charge" => {
+            "During a power cut the server shuts itself down when the battery of the UPS falls to this charge. It can happen earlier if the battery would not last long enough."
+        }
+        "UPS data" => {
+            "The applet has no values from the UPS: the server does not answer, or it has lost the connection to the UPS."
+        }
+        "Mains voltage" => "Voltage that comes from the wall socket into the UPS.",
+        "Switches to battery below" => {
+            "When the mains voltage falls below this level, the UPS uses its battery."
+        }
+        "Output voltage" => "Voltage that the UPS gives to the server.",
+        "Voltage correction" => {
+            "The UPS can raise a low mains voltage or lower a high one. This does not use the battery."
+        }
+        "Charge" => "How full the battery of the UPS is.",
+        "Load" => "Power taken from the UPS now, as a share of the most it can give.",
+        "Runtime on battery" => {
+            "Estimate of the UPS: how long the battery would last from now at the present load."
+        }
+        "Refresh every" => "How often the applet asks for new values.",
+        _ => "",
     }
 }
 
@@ -373,7 +434,8 @@ mod tests {
             state.ups_severity(&Config::default(), now),
             Severity::Unknown
         );
-        assert_eq!(state.ups_rows(now), [("State", "No data".to_string())]);
+        assert_eq!(state.ups_rows(now), [("UPS data", "None".to_string())]);
+        assert!(!help("UPS data").is_empty());
     }
 
     #[test]
@@ -386,10 +448,63 @@ mod tests {
             state.ups_severity(&Config::default(), now),
             Severity::Critical
         );
-        assert_eq!(
-            state.ups_rows(now)[0],
-            ("Power source", "Battery".to_string())
+        assert_eq!(value(&state.server_rows(now), "Powered by"), "UPS battery");
+    }
+
+    fn value<'a>(rows: &'a Rows, name: &str) -> &'a str {
+        &rows.iter().find(|row| row.0 == name).unwrap().1
+    }
+
+    #[test]
+    fn power_source_and_voltage_correction() {
+        let now = SystemTime::now();
+        for (status, source, correction) in [
+            ("OL", "Mains", "None"),
+            ("OL CHRG BOOST", "Mains", "Raising 183 V to 215 V"),
+            ("OL TRIM", "Mains", "Lowering 183 V to 215 V"),
+            ("OB DISCHRG", "UPS battery", "None, on battery"),
+        ] {
+            let mut state = State::default();
+            let mut vars = vars(status, "183", "80");
+            vars.insert("output.voltage".into(), "215".into());
+            state.record(Ok(vars), now);
+            assert_eq!(value(&state.server_rows(now), "Powered by"), source);
+            assert_eq!(
+                value(&state.ups_rows(now), "Voltage correction"),
+                correction
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_power_source_and_correction_are_not_shown() {
+        let now = SystemTime::now();
+        let mut state = State::default();
+        state.record(Ok(vars("CAL", "183", "80")), now);
+        assert!(state.server_rows(now).iter().all(|r| r.0 != "Powered by"));
+        assert!(
+            state
+                .ups_rows(now)
+                .iter()
+                .all(|r| r.0 != "Voltage correction")
         );
+    }
+
+    #[test]
+    fn every_line_has_an_explanation() {
+        let now = SystemTime::now();
+        let mut state = State::default();
+        let mut vars = vars("OL", "220", "100");
+        vars.insert("output.voltage".into(), "220".into());
+        vars.insert("ups.load".into(), "20".into());
+        state.record(Ok(vars), now);
+        let mut rows = state.server_rows(now);
+        rows.extend(state.ups_rows(now));
+        assert_eq!(rows.len(), 11);
+        for (name, _) in rows {
+            assert!(!help(name).is_empty(), "{name}");
+        }
+        assert!(!help("Refresh every").is_empty());
     }
 
     /// Read every 5 seconds from `from` to `to`.
