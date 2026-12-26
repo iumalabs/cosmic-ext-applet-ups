@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   release-please:
-    runs-on: ${{ vars.RUNNER_MODE == 'hosted' && 'ubuntu-latest' || fromJSON('["self-hosted", "general"]') }}
+    runs-on: ubuntu-latest
     steps:
       - uses: googleapis/release-please-action@v5
         with:

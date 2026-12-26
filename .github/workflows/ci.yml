@@ -22,11 +22,7 @@ env:
 jobs:
   # Required by the ruleset of main: rename both together.
   check:
-    # A fork's pull request runs on a GitHub-hosted runner, never on ours: the
-    # cargo and rustup caches there outlive the job. A fork can still edit this
-    # line, so approval of outside contributors' runs is the real guard once
-    # the repository is public.
-    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || vars.RUNNER_MODE == 'hosted') && 'ubuntu-latest' || fromJSON('["self-hosted", "general"]') }}
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -40,17 +36,10 @@ jobs:
         run: |
           desktop-file-validate data/*.desktop
           appstreamcli validate --no-net data/*.metainfo.xml
-      # The runner image has no Rust. The runners keep ~/.cargo and ~/.rustup in
-      # cache volumes, so after the first job this only checks the toolchain.
       - name: Install Rust
         run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          if ! command -v rustup >/dev/null; then
-            curl --proto '=https' --tlsv1.2 -fsSL --retry 3 https://sh.rustup.rs \
-              | sh -s -- -y --profile minimal --no-modify-path
-          fi
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustup default stable
       - name: Formatting
         run: cargo fmt --check
       - name: Linter
