@@ -6,14 +6,16 @@ updates:
       interval: "weekly"
     commit-message:
       prefix: "ci"
-  # Dependabot does not update libcosmic, because Cargo.toml pins it to a commit.
-  # Update it by hand, together with the COSMIC version on the desktop.
+  # libcosmic is updated by hand, together with the COSMIC version on the desktop:
+  # cargo update -p libcosmic --precise <commit>
   - package-ecosystem: "cargo"
     directory: "/"
     schedule:
       interval: "weekly"
     commit-message:
       prefix: "fix"
+    ignore:
+      - dependency-name: "libcosmic"
     groups:
       crates:
         update-types: ["minor", "patch"]
