@@ -24,7 +24,7 @@ The popup never shows an old value as a present one. Where nothing is known now,
 | Probably shut down | Nothing is heard from the server, and the last values were on battery close to the shutdown charge |
 | No connection | Nothing is heard from the server. It is off, or there is no route to it |
 
-A click opens the details. Hold the pointer on a line to see what it means.
+A click opens the details, with the version of the applet in the top right corner. Hold the pointer on a line to see what it means.
 
 ## Install
 

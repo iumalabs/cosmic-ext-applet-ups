@@ -118,8 +118,21 @@ fn row(
     .into()
 }
 
-fn section(title: &'static str, rows: Rows) -> Element<'static, Message> {
-    let mut section = widget::settings::section().title(title);
+/// The heading of the first section, with the version of the applet at the right.
+fn heading_with_version(title: &'static str) -> Element<'static, Message> {
+    widget::row::with_capacity(3)
+        .push(widget::text::heading(title))
+        .push(widget::space::horizontal())
+        .push(widget::text::caption(concat!(
+            "v",
+            env!("CARGO_PKG_VERSION")
+        )))
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn section(heading: impl Into<Element<'static, Message>>, rows: Rows) -> Element<'static, Message> {
+    let mut section = widget::settings::section().header(heading);
     for (name, value) in rows {
         section = section.add(row(name, widget::text(value)));
     }
@@ -290,8 +303,14 @@ impl cosmic::Application for Applet {
             .title("Settings")
             .add(row("Refresh every", refresh));
         let content = widget::column::with_capacity(3)
-            .push(section("Server", self.state.server_rows(now)))
-            .push(section("UPS", self.state.ups_rows(now)))
+            .push(section(
+                heading_with_version("Server"),
+                self.state.server_rows(now),
+            ))
+            .push(section(
+                widget::text::heading("UPS"),
+                self.state.ups_rows(now),
+            ))
             .push(settings)
             .spacing(16)
             .padding(12);
