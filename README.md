@@ -33,6 +33,18 @@ A click opens the details. Hold the pointer on a line to see what it means.
 
 ## Install
 
+From the [Flatpak repository of iumalabs](https://flatpak.iuma.dev):
+
+```bash
+flatpak install --user https://flatpak.iuma.dev/io.github.iumalabs.CosmicExtAppletUps.flatpakref
+```
+
+New versions come with `flatpak update`. Then add "UPS and server" in Settings, Desktop, Panel, Configure panel applets.
+
+`flatpak run io.github.iumalabs.CosmicExtAppletUps --print` reads the UPS once and prints the values.
+
+### From source
+
 Needs `podman` and `just`. Development packages stay in the container.
 
 ```bash
@@ -40,19 +52,15 @@ just build
 just install
 ```
 
-Then add "UPS and server" in Settings, Desktop, Panel, Configure panel applets.
-
-`cosmic-ext-applet-ups --print` reads the UPS once and prints the values.
-
 ## Releases
 
 Commits on `main` follow [Conventional Commits](https://www.conventionalcommits.org): `fix:` raises the patch version, `feat:` the minor version. release-please collects them in a release PR. Merging it creates the tag and the GitHub release, with the version in `Cargo.toml` and in the metainfo file.
 
 ## Flatpak
 
-The manifest is in `flatpak/`. The applet gets the network, Wayland and the COSMIC settings, nothing else. Inside Flatpak the token and the timer are stored in `~/.var/app/io.github.iumalabs.CosmicExtAppletUps/`.
+The manifest is in `flatpak/`. [iumalabs/flatpak](https://github.com/iumalabs/flatpak) builds every release with it, signs the package and publishes it within about three hours. The applet gets the network, Wayland and the COSMIC settings, nothing else. Inside Flatpak the token and the timer are stored in `~/.var/app/io.github.iumalabs.CosmicExtAppletUps/`.
 
-Flatpak builds without a network, so every crate has to be listed first. `flatpak-cargo-generator.py` is in [flatpak-builder-tools](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo). Repeat it when `Cargo.lock` changes:
+To build it here: Flatpak builds without a network, so every crate has to be listed first. `flatpak-cargo-generator.py` is in [flatpak-builder-tools](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo). Repeat it when `Cargo.lock` changes:
 
 ```bash
 python3 flatpak-cargo-generator.py Cargo.lock -o flatpak/cargo-sources.json
