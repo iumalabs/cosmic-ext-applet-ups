@@ -35,7 +35,11 @@ jobs:
       - name: Install the development packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev pkg-config
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libwayland-dev pkg-config appstream desktop-file-utils
+      - name: Desktop file and metainfo
+        run: |
+          desktop-file-validate data/*.desktop
+          appstreamcli validate --no-net data/*.metainfo.xml
       # The runner image has no Rust. The runners keep ~/.cargo and ~/.rustup in
       # cache volumes, so after the first job this only checks the toolchain.
       - name: Install Rust

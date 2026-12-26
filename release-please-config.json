@@ -5,7 +5,13 @@
     ".": {
       "release-type": "rust",
       "package-name": "",
-      "include-component-in-tag": false
+      "include-component-in-tag": false,
+      "extra-files": [
+        {
+          "type": "generic",
+          "path": "data/io.github.iumalabs.CosmicExtAppletUps.metainfo.xml"
+        }
+      ]
     }
   }
 }

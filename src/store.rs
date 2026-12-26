@@ -13,13 +13,13 @@ pub const SAVE_EVERY: Duration = Duration::from_secs(60);
 /// A shorter break is a restart of the panel, not a gap.
 const RESTART: Duration = Duration::from_secs(120);
 
-/// `~/.local/state/cosmic-applet-ups/timer`
+/// `~/.local/state/cosmic-ext-applet-ups/timer`
 pub fn path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/state")))?;
-    Some(base.join("cosmic-applet-ups/timer"))
+    Some(base.join("cosmic-ext-applet-ups/timer"))
 }
 
 /// One line: server (host and port), connected, exact, since, last answer, last read (Unix seconds, `-` for none).
@@ -82,7 +82,10 @@ mod tests {
 
     fn file(name: &str) -> PathBuf {
         std::env::temp_dir()
-            .join(format!("cosmic-applet-ups-{}-{name}", std::process::id()))
+            .join(format!(
+                "cosmic-ext-applet-ups-{}-{name}",
+                std::process::id()
+            ))
             .join("timer")
     }
 

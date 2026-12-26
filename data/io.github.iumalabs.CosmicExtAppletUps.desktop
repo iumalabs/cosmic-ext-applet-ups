@@ -2,10 +2,10 @@
 Name=UPS and server
 Comment=Mains voltage, UPS charge and server state
 Type=Application
-Exec=cosmic-applet-ups
-Icon=network-server-symbolic
+Exec=cosmic-ext-applet-ups
+Icon=io.github.iumalabs.CosmicExtAppletUps
 Terminal=false
-Categories=COSMIC;
+Categories=System;Monitor;
 Keywords=COSMIC;Applet;UPS;NUT;
 NoDisplay=true
 X-CosmicApplet=true

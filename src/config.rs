@@ -80,7 +80,8 @@ mod tests {
 
     #[test]
     fn the_refresh_interval_is_stored_and_loaded() {
-        let dir = std::env::temp_dir().join(format!("cosmic-applet-ups-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("cosmic-ext-applet-ups-{}", std::process::id()));
         let context =
             cosmic_config::Config::with_custom_path(APP_ID, Config::VERSION, dir.clone()).unwrap();
         let mut config = Config::default();

@@ -51,14 +51,14 @@ pub struct Guests {
     pub waiting: bool,
 }
 
-/// `~/.config/cosmic-applet-ups/server-watch-token`. Not with the other settings, because these
+/// `~/.config/cosmic-ext-applet-ups/server-watch-token`. Not with the other settings, because these
 /// may be copied to a repository.
 fn token_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
-    Some(base.join("cosmic-applet-ups/server-watch-token"))
+    Some(base.join("cosmic-ext-applet-ups/server-watch-token"))
 }
 
 fn token() -> Result<String, String> {
@@ -190,8 +190,10 @@ mod tests {
 
     #[test]
     fn the_token_file_is_private() {
-        let dir =
-            std::env::temp_dir().join(format!("cosmic-applet-ups-token-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "cosmic-ext-applet-ups-token-{}",
+            std::process::id()
+        ));
         let path = dir.join("new/server-watch-token");
         write_token(&path, "first").unwrap();
         write_token(&path, "second").unwrap();

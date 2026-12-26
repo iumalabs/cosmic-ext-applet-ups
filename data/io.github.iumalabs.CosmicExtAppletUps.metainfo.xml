@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.iumalabs.CosmicExtAppletUps</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <name>UPS and server</name>
+  <summary>Mains voltage, UPS charge and server state in the panel</summary>
+  <description>
+    <p>An applet for the COSMIC™ desktop. It reads a UPS from a NUT (Network UPS Tools) server and shows in the panel:</p>
+    <ul>
+      <li>the mains voltage, or the charge while the UPS runs on battery</li>
+      <li>whether the server is running, shutting down or cannot be reached</li>
+      <li>a warning when the voltage or the charge comes close to its limit</li>
+    </ul>
+    <p>It needs a NUT server that accepts connections from this computer. It only reads and never controls the UPS.</p>
+  </description>
+  <developer id="io.github.iumalabs">
+    <name>iumalabs</name>
+  </developer>
+  <launchable type="desktop-id">io.github.iumalabs.CosmicExtAppletUps.desktop</launchable>
+  <icon type="stock">io.github.iumalabs.CosmicExtAppletUps</icon>
+  <url type="homepage">https://github.com/iumalabs/cosmic-ext-applet-ups</url>
+  <url type="bugtracker">https://github.com/iumalabs/cosmic-ext-applet-ups/issues</url>
+  <url type="vcs-browser">https://github.com/iumalabs/cosmic-ext-applet-ups</url>
+  <content_rating type="oars-1.1"/>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/iumalabs/cosmic-ext-applet-ups/main/data/screenshots/values.png</image>
+      <caption>The applet with its popup open</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/iumalabs/cosmic-ext-applet-ups/main/data/screenshots/settings.png</image>
+      <caption>The settings</caption>
+    </screenshot>
+  </screenshots>
+  <provides>
+    <id>com.system76.CosmicApplet</id>
+    <binary>cosmic-ext-applet-ups</binary>
+  </provides>
+  <categories>
+    <category>Monitor</category>
+    <category>System</category>
+  </categories>
+  <keywords>
+    <keyword>COSMIC</keyword>
+    <keyword>Applet</keyword>
+    <keyword>UPS</keyword>
+    <keyword>NUT</keyword>
+  </keywords>
+  <releases>
+    <!-- x-release-please-start-version-date -->
+    <release version="0.2.0" date="2026-12-23"/>
+    <!-- x-release-please-end -->
+  </releases>
+</component>

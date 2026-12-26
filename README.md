@@ -1,6 +1,6 @@
-# cosmic-applet-ups
+# cosmic-ext-applet-ups
 
-COSMIC panel applet that shows the mains voltage, the UPS charge and whether the server answers. It reads a [NUT](https://networkupstools.org) server over the network, read-only.
+Panel applet for the COSMIC™ desktop that shows the mains voltage, the UPS charge and whether the server answers. It reads a [NUT](https://networkupstools.org) server over the network, read-only.
 
 The panel shows two icons. The color of each one is about that device only.
 
@@ -37,11 +37,22 @@ just install
 
 Then add "UPS and server" in Settings, Desktop, Panel, Configure panel applets.
 
-`cosmic-applet-ups --print` reads the UPS once and prints the values.
+`cosmic-ext-applet-ups --print` reads the UPS once and prints the values.
 
 ## Releases
 
-Commits on `main` follow [Conventional Commits](https://www.conventionalcommits.org): `fix:` raises the patch version, `feat:` the minor version. release-please collects them in a release PR. Merging it creates the tag and the GitHub release. Then run `just build` and `just install`.
+Commits on `main` follow [Conventional Commits](https://www.conventionalcommits.org): `fix:` raises the patch version, `feat:` the minor version. release-please collects them in a release PR. Merging it creates the tag and the GitHub release, with the version in `Cargo.toml` and in the metainfo file.
+
+## Flatpak
+
+The manifest is in `flatpak/`. The applet gets the network, Wayland and the COSMIC settings, nothing else. Inside Flatpak the token and the timer are stored in `~/.var/app/io.github.iumalabs.CosmicExtAppletUps/`.
+
+Flatpak builds without a network, so every crate has to be listed first. `flatpak-cargo-generator.py` is in [flatpak-builder-tools](https://github.com/flatpak/flatpak-builder-tools/tree/master/cargo). Repeat it when `Cargo.lock` changes:
+
+```bash
+python3 flatpak-cargo-generator.py Cargo.lock -o flatpak/cargo-sources.json
+just flatpak
+```
 
 ## Settings
 
@@ -63,7 +74,7 @@ The settings are stored as one file per value in `~/.config/cosmic/io.github.ium
 
 Optional. NUT is often behind a VPN that runs on the server itself. After a power cut the server can be on for hours before the VPN is back. With [server-watch](https://github.com/iumalabs/server-watch), where the server reports every minute over the internet, the applet still shows that the server runs, whether its VMs and containers wait, and the UPS values of the last report. It also tells a shutdown from a lost connection when the last report of the server gets through.
 
-Enter its address and its `READ_TOKEN` in the settings. The token is stored apart from the other settings, in `~/.config/cosmic-applet-ups/server-watch-token`, which only you can read.
+Enter its address and its `READ_TOKEN` in the settings. The token is stored apart from the other settings, in `~/.config/cosmic-ext-applet-ups/server-watch-token`, which only you can read.
 
 NUT is always preferred. A report proves that the server runs only if it was sent after NUT stopped to answer, and only until the next one is missing (105 seconds). So after a lost connection the state is "No connection" for up to a minute and a half.
 
@@ -89,7 +100,7 @@ repositories: they need an API key.
 
 ## Limits
 
-- NUT does not report the uptime of the server. "In this state for" is what the applet has seen itself: "Running" counts from the moment the connection came back. "No direct connection for" counts from the last answer. After the laptop slept, the running time starts again and is shown as a lower limit, for example "over 5 min". The time is kept in `~/.local/state/cosmic-applet-ups/timer`.
+- NUT does not report the uptime of the server. "In this state for" is what the applet has seen itself: "Running" counts from the moment the connection came back. "No direct connection for" counts from the last answer. After the laptop slept, the running time starts again and is shown as a lower limit, for example "over 5 min". The time is kept in `~/.local/state/cosmic-ext-applet-ups/timer`.
 - The values are only as new as the NUT driver reads them: `pollinterval` for the status, `pollfreq` for the numbers.
 - While the server that runs NUT is off, there is no UPS data. server-watch does not help here, because the same server reports to it.
 - "No connection" does not prove that the server is off.
