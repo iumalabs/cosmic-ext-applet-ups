@@ -49,7 +49,7 @@
   </keywords>
   <releases>
     <!-- x-release-please-start-version-date -->
-    <release version="0.2.0" date="2026-12-23"/>
+    <release version="0.3.0" date="2026-12-26"/>
     <!-- x-release-please-end -->
   </releases>
 </component>
