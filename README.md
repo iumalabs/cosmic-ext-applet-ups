@@ -6,13 +6,23 @@ The panel shows two icons. The color of each one is about that device only.
 
 | Icon | Color | Meaning |
 | --- | --- | --- |
-| Server | Green | The server answers, or it has just reported to server-watch |
-| Server | Yellow | The server is on, but its VMs and containers still wait for mains power and charge. Needs server-watch |
+| Server | Green | The server answers, or it has reported to server-watch since the connection was lost |
+| Server | Yellow | The server is on, but its VMs and containers still wait for mains power and charge, or it is shutting down. The first needs server-watch |
 | Server | Grey | No answer for 20 seconds and to at least two reads. The server is off, or there is no route to it (VPN off, not at home) |
 | UPS, `198 V` | Green | Mains is fine |
 | UPS, `175 V` | Yellow | Voltage is close to the level where the UPS switches to battery, or the charge is close to the level where the server shuts down |
 | UPS, `48%` | Red | The UPS runs on battery, the number is the charge |
 | UPS, `?` | Grey | No UPS data |
+
+The popup never shows an old value as a present one. Where nothing is known now, it says why, and values from a report have their age next to them.
+
+| State | Meaning |
+| --- | --- |
+| Running | NUT answers, or the server has reported since the connection was lost |
+| Shutting down | NUT still answers, but the UPS or the server has announced the shutdown |
+| Shut down | The server said so in its last report |
+| Probably shut down | Nothing is heard from the server, and the last values were on battery close to the shutdown charge |
+| No connection | Nothing is heard from the server. It is off, or there is no route to it |
 
 A click opens the details. Hold the pointer on a line to see what it means.
 
@@ -49,7 +59,7 @@ One file per value in `~/.config/cosmic/io.github.iumalabs.CosmicExtAppletUps/v1
 
 ## server-watch
 
-NUT is often behind a VPN that runs on the server itself. After a power cut the server can be on for hours before the VPN is back. With [server-watch](https://github.com/iumalabs/server-watch), where the server reports every minute over the internet, the applet still shows that the server runs, whether its VMs and containers wait, and the UPS values of the last report. It also tells a shutdown from a lost connection.
+NUT is often behind a VPN that runs on the server itself. After a power cut the server can be on for hours before the VPN is back. With [server-watch](https://github.com/iumalabs/server-watch), where the server reports every minute over the internet, the applet still shows that the server runs, whether its VMs and containers wait, and the UPS values of the last report. It also tells a shutdown from a lost connection when the last report of the server gets through.
 
 Set `watch_url`, and write the `READ_TOKEN` of server-watch to a file that only you can read:
 
@@ -57,7 +67,7 @@ Set `watch_url`, and write the `READ_TOKEN` of server-watch to a file that only 
 (umask 077; mkdir -p ~/.config/cosmic-applet-ups; read -rs t; printf %s "$t" > ~/.config/cosmic-applet-ups/server-watch-token)
 ```
 
-NUT is always preferred. A report counts as proof that the server runs for two and a half minutes.
+NUT is always preferred. A report proves that the server runs only if it was sent after NUT stopped to answer, and only until the next one is missing (105 seconds). So after a lost connection the state is "No connection" for up to a minute and a half.
 
 ## AI review
 
@@ -81,7 +91,7 @@ repositories: they need an API key.
 
 ## Limits
 
-- NUT does not report the uptime of the server. "In this state for" is what the applet has seen itself: "Running" counts from the moment the connection came back, "No connection" from the last answer. After the laptop slept, the running time starts again and is shown as a lower limit, for example "over 5 min". The time is kept in `~/.local/state/cosmic-applet-ups/timer`.
+- NUT does not report the uptime of the server. "In this state for" is what the applet has seen itself: "Running" counts from the moment the connection came back. "No direct connection for" counts from the last answer. After the laptop slept, the running time starts again and is shown as a lower limit, for example "over 5 min". The time is kept in `~/.local/state/cosmic-applet-ups/timer`.
 - The values are only as new as the NUT driver reads them: `pollinterval` for the status, `pollfreq` for the numbers.
 - While the server that runs NUT is off, there is no UPS data. server-watch does not help here, because the same server reports to it.
 - "No connection" does not prove that the server is off.
