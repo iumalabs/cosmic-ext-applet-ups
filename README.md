@@ -2,6 +2,11 @@
 
 Panel applet for the COSMIC™ desktop that shows the mains voltage, the UPS charge and whether the server answers. It reads a [NUT](https://networkupstools.org) server over the network, read-only.
 
+<p>
+  <img src="data/screenshots/values.png" width="360" alt="The popup with the state of the server and the values of the UPS">
+  <img src="data/screenshots/settings.png" width="360" alt="The settings page with the address of the NUT server, the warnings and server-watch">
+</p>
+
 The panel shows two icons. The color of each one is about that device only.
 
 | Icon | Color | Meaning |
