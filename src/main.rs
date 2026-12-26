@@ -2,6 +2,7 @@
 
 mod app;
 mod config;
+mod form;
 mod nut;
 mod state;
 mod store;
@@ -20,6 +21,10 @@ fn main() -> cosmic::iced::Result {
 /// Read the UPS once and print what the popup would show, for checks without a panel.
 fn print_once() {
     let config = Config::load();
+    if !config.is_set_up() {
+        println!("Not set up. Enter the NUT server in the settings of the applet.");
+        return;
+    }
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

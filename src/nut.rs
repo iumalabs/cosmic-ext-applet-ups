@@ -30,8 +30,13 @@ impl std::fmt::Display for Error {
     }
 }
 
+/// Whether this can be the name of a UPS in a request.
+pub fn valid_name(ups: &str) -> bool {
+    !ups.is_empty() && !ups.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"')
+}
+
 pub async fn read(host: &str, port: u16, ups: &str) -> Result<Vars, Error> {
-    if ups.is_empty() || ups.contains(|c: char| c.is_whitespace() || c.is_control() || c == '"') {
+    if !valid_name(ups) {
         return Err(Error::NoData(
             "the UPS name in the settings is not valid".into(),
         ));

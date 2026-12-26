@@ -571,7 +571,7 @@ pub fn help(name: &str) -> &'static str {
             "Time since the last change. \"over\" means at least this long: the applet did not see the change, for example because this computer slept."
         }
         "No direct connection for" => {
-            "This computer cannot reach the server. It can still run: the VPN to the home network runs in a container on the server, so it is down while the containers wait."
+            "This computer cannot reach the server. It can still run, for example when only the network or a VPN between them is down."
         }
         "VMs and containers" => {
             "From the last report of the server, which comes once a minute. After a power cut the server is on, but starts them only with mains power and enough charge in the UPS."
@@ -598,6 +598,21 @@ pub fn help(name: &str) -> &'static str {
             "The UPS can raise a low mains voltage or lower a high one. This does not use the battery."
         }
         "Charge" => "How full the battery of the UPS is.",
+        "NUT server" => {
+            "Name or IP address of the computer that runs NUT (upsd). It must accept connections from this computer."
+        }
+        "Port" => "Port of the NUT server, normally 3493.",
+        "UPS name" => "Name of the UPS in ups.conf on the NUT server, often \"ups\".",
+        "Voltage margin" => {
+            "The UPS icon turns yellow this many volts above the level where the UPS switches to battery."
+        }
+        "Charge margin" => {
+            "The UPS icon turns yellow this many percent above the charge where the server shuts down."
+        }
+        "Report address" => {
+            "Optional. Address of server-watch, with /report at the end. It tells whether the server runs when this computer cannot reach it."
+        }
+        "Read token" => "The READ_TOKEN of server-watch. Leave it empty to keep the saved one.",
         "Load" => "Power taken from the UPS now, as a share of the most it can give.",
         "Runtime on battery" => {
             "Estimate of the UPS: how long the battery would last from now at the present load."
@@ -826,7 +841,18 @@ mod tests {
         for (name, _) in rows {
             assert!(!help(name).is_empty(), "{name}");
         }
-        assert!(!help("Refresh every").is_empty());
+        for name in [
+            "Refresh every",
+            "NUT server",
+            "Port",
+            "UPS name",
+            "Voltage margin",
+            "Charge margin",
+            "Report address",
+            "Read token",
+        ] {
+            assert!(!help(name).is_empty(), "{name}");
+        }
     }
 
     /// Read every 5 seconds from `from` to `to`.

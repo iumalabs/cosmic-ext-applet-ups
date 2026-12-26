@@ -24,7 +24,7 @@ The popup never shows an old value as a present one. Where nothing is known now,
 | Probably shut down | Nothing is heard from the server, and the last values were on battery close to the shutdown charge |
 | No connection | Nothing is heard from the server. It is off, or there is no route to it |
 
-A click opens the details, with the version of the applet in the top right corner. Hold the pointer on a line to see what it means.
+A click opens the details. Hold the pointer on a line to see what it means.
 
 ## Install
 
@@ -45,27 +45,25 @@ Commits on `main` follow [Conventional Commits](https://www.conventionalcommits.
 
 ## Settings
 
-One file per value in `~/.config/cosmic/io.github.iumalabs.CosmicExtAppletUps/v1/`. Changes apply at once.
+The gear in the popup opens the settings, with the version of the applet in the corner. Only the address of the NUT server is required. That server has to accept connections from this computer: see `LISTEN` in `upsd.conf`.
 
-| File | Default | Meaning |
-| --- | --- | --- |
-| `host` | `"192.0.2.10"` | NUT server, in quotes |
-| `port` | `3493` | |
-| `ups` | `"ups"` | Name of the UPS, in quotes |
-| `voltage_margin` | `10` | Yellow this many volts above the switch to battery |
-| `refresh_seconds` | `5` | Time between two reads. The popup offers 2, 5, 10 and 30 |
-| `charge_margin` | `10` | Yellow this many percent above the shutdown level |
-| `watch_url` | `""` | Address of server-watch, in quotes, with `/report` at the end. Empty: not used |
+The settings are stored as one file per value in `~/.config/cosmic/io.github.iumalabs.CosmicExtAppletUps/v1/`. Changes to the files apply at once.
+
+| Setting | File | Default | Meaning |
+| --- | --- | --- | --- |
+| NUT server | `host` | `""` | Name or IP address, in quotes. Empty: not set up |
+| Port | `port` | `3493` | |
+| UPS name | `ups` | `"ups"` | Name of the UPS in `ups.conf`, in quotes |
+| Refresh every | `refresh_seconds` | `5` | Time between two reads. The popup offers 2, 5, 10 and 30 |
+| Voltage margin | `voltage_margin` | `10` | Yellow this many volts above the switch to battery |
+| Charge margin | `charge_margin` | `10` | Yellow this many percent above the shutdown level |
+| Report address | `watch_url` | `""` | Address of server-watch, in quotes, with `/report` at the end. Empty: not used |
 
 ## server-watch
 
-NUT is often behind a VPN that runs on the server itself. After a power cut the server can be on for hours before the VPN is back. With [server-watch](https://github.com/iumalabs/server-watch), where the server reports every minute over the internet, the applet still shows that the server runs, whether its VMs and containers wait, and the UPS values of the last report. It also tells a shutdown from a lost connection when the last report of the server gets through.
+Optional. NUT is often behind a VPN that runs on the server itself. After a power cut the server can be on for hours before the VPN is back. With [server-watch](https://github.com/iumalabs/server-watch), where the server reports every minute over the internet, the applet still shows that the server runs, whether its VMs and containers wait, and the UPS values of the last report. It also tells a shutdown from a lost connection when the last report of the server gets through.
 
-Set `watch_url`, and write the `READ_TOKEN` of server-watch to a file that only you can read:
-
-```bash
-(umask 077; mkdir -p ~/.config/cosmic-applet-ups; read -rs t; printf %s "$t" > ~/.config/cosmic-applet-ups/server-watch-token)
-```
+Enter its address and its `READ_TOKEN` in the settings. The token is stored apart from the other settings, in `~/.config/cosmic-applet-ups/server-watch-token`, which only you can read.
 
 NUT is always preferred. A report proves that the server runs only if it was sent after NUT stopped to answer, and only until the next one is missing (105 seconds). So after a lost connection the state is "No connection" for up to a minute and a half.
 

@@ -13,7 +13,7 @@ pub const REFRESH_CHOICES: [u16; 4] = [2, 5, 10, 30];
 #[derive(Debug, Clone, CosmicConfigEntry, Eq, PartialEq)]
 #[version = 1]
 pub struct Config {
-    /// Address of the NUT server.
+    /// Address of the NUT server. Empty: not set up yet.
     pub host: String,
     pub port: u16,
     /// Name of the UPS on the NUT server.
@@ -32,7 +32,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            host: "192.0.2.10".into(),
+            host: String::new(),
             port: 3493,
             ups: "ups".into(),
             voltage_margin: 10,
@@ -52,6 +52,14 @@ impl Config {
     /// Which server the saved timer belongs to.
     pub fn server(&self) -> String {
         format!("{}:{}", self.host, self.port)
+    }
+
+    pub fn is_set_up(&self) -> bool {
+        !self.host.is_empty()
+    }
+
+    pub fn save(&self) -> Result<(), cosmic_config::Error> {
+        self.write_entry(&cosmic_config::Config::new(APP_ID, Self::VERSION)?)
     }
 
     pub fn save_refresh(&mut self, seconds: u16) -> Result<(), cosmic_config::Error> {

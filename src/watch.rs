@@ -4,7 +4,10 @@
 //! (<https://github.com/iumalabs/server-watch>). The server sends it without the VPN, so it is
 //! there even when NUT cannot be reached.
 
-use std::path::PathBuf;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -50,15 +53,43 @@ pub struct Guests {
 
 /// `~/.config/cosmic-applet-ups/server-watch-token`. Not with the other settings, because these
 /// may be copied to a repository.
-fn token() -> Result<String, String> {
+fn token_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))
-        .ok_or("no home directory")?;
-    let text = std::fs::read_to_string(base.join("cosmic-applet-ups/server-watch-token"))
-        .map_err(|_| "no token file")?;
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
+    Some(base.join("cosmic-applet-ups/server-watch-token"))
+}
+
+fn token() -> Result<String, String> {
+    let path = token_path().ok_or("no home directory")?;
+    let text = std::fs::read_to_string(path).map_err(|_| "no token")?;
     Ok(text.trim().to_string())
+}
+
+pub fn has_token() -> bool {
+    token().is_ok_and(|t| !t.is_empty())
+}
+
+pub fn save_token(token: &str) -> io::Result<()> {
+    write_token(&token_path().ok_or(io::ErrorKind::NotFound)?, token)
+}
+
+/// Only the user can read the file, from the moment it exists.
+fn write_token(path: &Path, token: &str) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let new = path.with_extension("new");
+    // A file left over from before could be readable by others.
+    let _ = fs::remove_file(&new);
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&new)?
+        .write_all(token.as_bytes())?;
+    fs::rename(&new, path)
 }
 
 /// Blocks: call it on a thread of its own.
@@ -100,8 +131,9 @@ fn get(url: &str, token: &str) -> Result<Summary, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use std::io::Read;
     use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
 
     /// Serve one client and return its request.
     fn serve(reply: String) -> (String, std::thread::JoinHandle<String>) {
@@ -154,6 +186,19 @@ mod tests {
             let (url, _thread) = serve(reply(status, body));
             assert_eq!(get(&url, "x"), Err(problem.to_string()));
         }
+    }
+
+    #[test]
+    fn the_token_file_is_private() {
+        let dir =
+            std::env::temp_dir().join(format!("cosmic-applet-ups-token-{}", std::process::id()));
+        let path = dir.join("new/server-watch-token");
+        write_token(&path, "first").unwrap();
+        write_token(&path, "second").unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((text.as_str(), mode & 0o777), ("second", 0o600));
     }
 
     #[test]
